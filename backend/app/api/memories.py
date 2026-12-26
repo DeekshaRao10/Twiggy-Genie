@@ -11,6 +11,7 @@ from app.api.schemas import (
     MemoryUpdate,
     MemoryResponse
 )
+from app.core.dependencies import get_current_user
 
 
 router = APIRouter(
@@ -19,9 +20,21 @@ router = APIRouter(
 )
 
 
-# ==========================================
-# CREATE MEMORY
-# ==========================================
+def get_owned_memory(
+    memory_id: UUID,
+    current_user: User,
+    db: Session
+):
+    memory = db.get(Memory, memory_id)
+
+    if memory is None or memory.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Memory not found."
+        )
+
+    return memory
+
 
 @router.post(
     "/user/{user_id}",
@@ -31,18 +44,17 @@ router = APIRouter(
 def create_memory(
     user_id: UUID,
     memory_data: MemoryCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    user = db.get(User, user_id)
-
-    if user is None:
+    if user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found."
         )
 
     new_memory = Memory(
-        user_id=user_id,
+        user_id=current_user.id,
         content=memory_data.content,
         memory_type=memory_data.memory_type,
         importance=memory_data.importance,
@@ -56,38 +68,27 @@ def create_memory(
     return new_memory
 
 
-# ==========================================
-# LIST USER MEMORIES
-# ==========================================
-
 @router.get(
     "/user/{user_id}",
     response_model=list[MemoryResponse]
 )
 def list_user_memories(
     user_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    user = db.get(User, user_id)
-
-    if user is None:
+    if user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found."
         )
 
-    memories = db.scalars(
+    return db.scalars(
         select(Memory)
-        .where(Memory.user_id == user_id)
+        .where(Memory.user_id == current_user.id)
         .order_by(Memory.created_at.desc())
     ).all()
 
-    return memories
-
-
-# ==========================================
-# GET SINGLE MEMORY
-# ==========================================
 
 @router.get(
     "/{memory_id}",
@@ -95,22 +96,11 @@ def list_user_memories(
 )
 def get_memory(
     memory_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    memory = db.get(Memory, memory_id)
+    return get_owned_memory(memory_id, current_user, db)
 
-    if memory is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Memory not found."
-        )
-
-    return memory
-
-
-# ==========================================
-# UPDATE MEMORY
-# ==========================================
 
 @router.patch(
     "/{memory_id}",
@@ -119,15 +109,10 @@ def get_memory(
 def update_memory(
     memory_id: UUID,
     memory_data: MemoryUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    memory = db.get(Memory, memory_id)
-
-    if memory is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Memory not found."
-        )
+    memory = get_owned_memory(memory_id, current_user, db)
 
     update_data = memory_data.model_dump(exclude_unset=True)
 
@@ -140,25 +125,18 @@ def update_memory(
     return memory
 
 
-# ==========================================
-# DELETE MEMORY
-# ==========================================
-
 @router.delete(
     "/{memory_id}",
     status_code=status.HTTP_204_NO_CONTENT
 )
 def delete_memory(
     memory_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    memory = db.get(Memory, memory_id)
-
-    if memory is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Memory not found."
-        )
+    memory = get_owned_memory(memory_id, current_user, db)
 
     db.delete(memory)
     db.commit()
+
+    return None

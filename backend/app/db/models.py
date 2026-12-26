@@ -26,6 +26,31 @@ class User(Base):
     display_name: Mapped[str | None] = mapped_column(
         String(150), nullable=True
     )
+    password_hash: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+        # Twiggy food preferences
+    diet: Mapped[str] = mapped_column(
+        String(30), default="veg", nullable=False
+    )
+    allergens: Mapped[list] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    city: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    budget: Mapped[int] = mapped_column(
+        default=500, nullable=False
+    )
+    delivery_address: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    latitude: Mapped[float | None] = mapped_column(
+        Float, nullable=True
+    )
+    longitude: Mapped[float | None] = mapped_column(
+        Float, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

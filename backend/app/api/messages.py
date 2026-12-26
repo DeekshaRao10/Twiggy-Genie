@@ -5,8 +5,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Conversation, Message
+from app.db.models import User, Conversation, Message
 from app.api.schemas import MessageCreate, MessageResponse
+from app.core.dependencies import get_current_user
 
 
 router = APIRouter(
@@ -15,9 +16,21 @@ router = APIRouter(
 )
 
 
-# ==========================================
-# CREATE MESSAGE
-# ==========================================
+def get_owned_conversation(
+    conversation_id: UUID,
+    current_user: User,
+    db: Session
+):
+    conversation = db.get(Conversation, conversation_id)
+
+    if conversation is None or conversation.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found."
+        )
+
+    return conversation
+
 
 @router.post(
     "/{conversation_id}/messages",
@@ -27,15 +40,10 @@ router = APIRouter(
 def create_message(
     conversation_id: UUID,
     message_data: MessageCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    conversation = db.get(Conversation, conversation_id)
-
-    if conversation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found."
-        )
+    get_owned_conversation(conversation_id, current_user, db)
 
     if message_data.role not in ["user", "assistant", "system"]:
         raise HTTPException(
@@ -57,25 +65,16 @@ def create_message(
     return new_message
 
 
-# ==========================================
-# LIST CONVERSATION MESSAGES
-# ==========================================
-
 @router.get(
     "/{conversation_id}/messages",
     response_model=list[MessageResponse]
 )
 def list_messages(
     conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    conversation = db.get(Conversation, conversation_id)
-
-    if conversation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found."
-        )
+    get_owned_conversation(conversation_id, current_user, db)
 
     messages = db.scalars(
         select(Message)
@@ -86,16 +85,13 @@ def list_messages(
     return messages
 
 
-# ==========================================
-# GET SINGLE MESSAGE
-# ==========================================
-
 @router.get(
     "/messages/{message_id}",
     response_model=MessageResponse
 )
 def get_message(
     message_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     message = db.get(Message, message_id)
@@ -105,5 +101,9 @@ def get_message(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Message not found."
         )
+
+    get_owned_conversation(
+        message.conversation_id, current_user, db
+    )
 
     return message

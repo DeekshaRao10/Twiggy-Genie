@@ -1,3 +1,4 @@
+
 import sys
 from pathlib import Path
 from logging.config import fileConfig
@@ -12,7 +13,10 @@ sys.path.insert(0, str(BACKEND))
 
 from app.core.config import settings
 from app.db.database import Base
+
+# Import all models so Alembic can detect their tables
 import app.db.models
+import app.db.commerce_models
 
 # Alembic configuration
 config = context.config

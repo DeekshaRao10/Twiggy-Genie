@@ -1,0 +1,123 @@
+const API_BASE = '/api'
+
+async function request(endpoint, options = {}) {
+  const token = sessionStorage.getItem('twiggy_token')
+
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options.headers,
+    },
+  })
+
+  if (response.status === 204) return null
+
+  const data = await response.json().catch(() => ({}))
+
+  if (!response.ok) {
+    throw new Error(data.detail || 'Something went wrong.')
+  }
+
+  return data
+}
+
+export const api = {
+  login: (email, password) =>
+    request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  register: (email, password, display_name) =>
+    request('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, display_name }),
+    }),
+
+  me: () => request('/auth/me'),
+
+  conversations: (userId) =>
+    request(`/conversations/user/${userId}`),
+
+  createConversation: (userId, title) =>
+    request('/conversations/', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, title }),
+    }),
+
+  messages: (conversationId) =>
+    request(`/conversations/${conversationId}/messages`),
+
+  chat: (conversationId, message) =>
+    request('/agent/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation_id: conversationId,
+        message,
+      }),
+    }),
+
+  // NEW: Streaming chat
+  streamChat: async (conversationId, message, onChunk) => {
+    const token = sessionStorage.getItem('twiggy_token')
+
+    const response = await fetch(`${API_BASE}/agent/chat/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        conversation_id: conversationId,
+        message,
+      }),
+    })
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}))
+      throw new Error(error.detail || 'Unable to generate response.')
+    }
+
+    if (!response.body) {
+      throw new Error('Streaming is not supported by this browser.')
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+
+    let completeResponse = ''
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+
+        if (done) break
+
+        const chunk = decoder.decode(value, { stream: true })
+
+        if (chunk) {
+          completeResponse += chunk
+          onChunk(chunk)
+        }
+      }
+
+      const remaining = decoder.decode()
+
+      if (remaining) {
+        completeResponse += remaining
+        onChunk(remaining)
+      }
+
+      return completeResponse
+    } finally {
+      reader.releaseLock()
+    }
+  },
+
+  deleteConversation: (id) =>
+    request(`/conversations/${id}`, {
+      method: 'DELETE',
+    }),
+}

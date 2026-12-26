@@ -1,12 +1,12 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.db.models import User
-from app.api.schemas import UserCreate, UserResponse
+from app.api.schemas import ProfileUpdate, UserResponse
+from app.core.dependencies import get_current_user
 
 
 router = APIRouter(
@@ -15,57 +15,48 @@ router = APIRouter(
 )
 
 
-@router.post(
-    "/",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED
-)
-def create_user(
-    user_data: UserCreate,
+@router.get("/me", response_model=UserResponse)
+def get_my_profile(
+    current_user: User = Depends(get_current_user)
+):
+    return current_user
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_my_profile(
+    profile: ProfileUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    existing_user = db.scalar(
-        select(User).where(User.email == user_data.email)
-    )
+    updates = profile.model_dump(exclude_unset=True)
 
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A user with this email already exists."
-        )
+    if "allergens" in updates:
+        updates["allergens"] = [
+            allergen.strip().lower()
+            for allergen in updates["allergens"]
+            if allergen.strip()
+        ]
 
-    new_user = User(
-        email=user_data.email,
-        display_name=user_data.display_name
-    )
+    for field, value in updates.items():
+        setattr(current_user, field, value)
 
-    db.add(new_user)
     db.commit()
-    db.refresh(new_user)
-
-    return new_user
-
-
-@router.get(
-    "/",
-    response_model=list[UserResponse]
-)
-def list_users(db: Session = Depends(get_db)):
-    users = db.scalars(
-        select(User).order_by(User.created_at.desc())
-    ).all()
-
-    return users
+    db.refresh(current_user)
+    return current_user
 
 
-@router.get(
-    "/{user_id}",
-    response_model=UserResponse
-)
+@router.get("/{user_id}", response_model=UserResponse)
 def get_user(
     user_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found."
+        )
+
     user = db.get(User, user_id)
 
     if user is None:

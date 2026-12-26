@@ -11,12 +11,29 @@ from app.api.schemas import (
     ConversationUpdate,
     ConversationResponse
 )
+from app.core.dependencies import get_current_user
 
 
 router = APIRouter(
     prefix="/conversations",
     tags=["Conversations"]
 )
+
+
+def get_owned_conversation(
+    conversation_id: UUID,
+    current_user: User,
+    db: Session
+):
+    conversation = db.get(Conversation, conversation_id)
+
+    if conversation is None or conversation.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found."
+        )
+
+    return conversation
 
 
 @router.post(
@@ -26,18 +43,17 @@ router = APIRouter(
 )
 def create_conversation(
     conversation_data: ConversationCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    user = db.get(User, conversation_data.user_id)
-
-    if user is None:
+    if conversation_data.user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found."
         )
 
     new_conversation = Conversation(
-        user_id=conversation_data.user_id,
+        user_id=current_user.id,
         title=conversation_data.title
     )
 
@@ -54,11 +70,10 @@ def create_conversation(
 )
 def list_user_conversations(
     user_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    user = db.get(User, user_id)
-
-    if user is None:
+    if user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found."
@@ -66,7 +81,7 @@ def list_user_conversations(
 
     conversations = db.scalars(
         select(Conversation)
-        .where(Conversation.user_id == user_id)
+        .where(Conversation.user_id == current_user.id)
         .order_by(Conversation.created_at.desc())
     ).all()
 
@@ -79,17 +94,12 @@ def list_user_conversations(
 )
 def get_conversation(
     conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    conversation = db.get(Conversation, conversation_id)
-
-    if conversation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found."
-        )
-
-    return conversation
+    return get_owned_conversation(
+        conversation_id, current_user, db
+    )
 
 
 @router.patch(
@@ -99,15 +109,12 @@ def get_conversation(
 def update_conversation(
     conversation_id: UUID,
     conversation_data: ConversationUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    conversation = db.get(Conversation, conversation_id)
-
-    if conversation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found."
-        )
+    conversation = get_owned_conversation(
+        conversation_id, current_user, db
+    )
 
     conversation.title = conversation_data.title
 
@@ -123,15 +130,14 @@ def update_conversation(
 )
 def delete_conversation(
     conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    conversation = db.get(Conversation, conversation_id)
-
-    if conversation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found."
-        )
+    conversation = get_owned_conversation(
+        conversation_id, current_user, db
+    )
 
     db.delete(conversation)
     db.commit()
+
+    return None

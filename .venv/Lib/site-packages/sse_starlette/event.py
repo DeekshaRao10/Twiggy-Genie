@@ -1,0 +1,108 @@
+import re
+import json
+from typing import Optional, Any, Union
+
+
+class ServerSentEvent:
+    """
+    Helper class to format data for Server-Sent Events (SSE).
+    """
+
+    _LINE_SEP_EXPR = re.compile(r"\r\n|\r|\n")
+    DEFAULT_SEPARATOR = "\r\n"
+
+    def __init__(
+        self,
+        data: Optional[Any] = None,
+        *,
+        event: Optional[str] = None,
+        id: Optional[str] = None,
+        retry: Optional[int] = None,
+        comment: Optional[str] = None,
+        sep: Optional[str] = None,
+    ) -> None:
+        self.data = data
+        self.event = event
+        self.id = id
+        self.retry = retry
+        self.comment = comment
+        self._sep = sep if sep is not None else self.DEFAULT_SEPARATOR
+
+    def _split_lines(self, text: str) -> list[str]:
+        # Most text has no line break, and the regex is slow: skip it then.
+        if "\n" not in text and "\r" not in text:
+            return [text]
+        return self._LINE_SEP_EXPR.split(text)
+
+    def encode(self) -> bytes:
+        buffer = ""
+        if self.comment is not None:
+            line_sep = f"{self._sep}: "
+            buffer += (
+                ": " + line_sep.join(self._split_lines(str(self.comment))) + self._sep
+            )
+
+        if self.id is not None:
+            if "\0" in self.id:
+                raise ValueError("event id must not contain NUL")
+            # Clean newlines in the event id
+            buffer += "id: " + self._LINE_SEP_EXPR.sub("", self.id) + self._sep
+
+        if self.event is not None:
+            # Clean newlines in the event name
+            buffer += "event: " + self._LINE_SEP_EXPR.sub("", self.event) + self._sep
+
+        if self.data is not None:
+            # Break multi-line data into multiple data: lines
+            line_sep = f"{self._sep}data: "
+            buffer += (
+                "data: " + line_sep.join(self._split_lines(str(self.data))) + self._sep
+            )
+
+        if self.retry is not None:
+            # bool is an int subclass but would encode as "True"/"False".
+            if not isinstance(self.retry, int) or isinstance(self.retry, bool):
+                raise TypeError("retry argument must be int")
+            if self.retry < 0:
+                raise ValueError("retry argument must be >= 0")
+            buffer += f"retry: {self.retry}{self._sep}"
+
+        buffer += self._sep
+        return buffer.encode("utf-8")
+
+
+class JSONServerSentEvent(ServerSentEvent):
+    """
+    Helper class to format JSON data for Server-Sent Events (SSE).
+    """
+
+    def __init__(
+        self,
+        data: Optional[Any] = None,
+        *args,
+        **kwargs,
+    ) -> None:
+        super().__init__(
+            json.dumps(
+                data,
+                ensure_ascii=False,
+                allow_nan=False,
+                indent=None,
+                separators=(",", ":"),
+            )
+            if data is not None
+            else None,
+            *args,
+            **kwargs,
+        )
+
+
+def ensure_bytes(data: Union[bytes, dict, ServerSentEvent, Any], sep: str) -> bytes:
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
+    if isinstance(data, ServerSentEvent):
+        return data.encode()
+    if isinstance(data, dict):
+        data = {**data, "sep": sep}
+        return ServerSentEvent(**data).encode()
+    return ServerSentEvent(str(data), sep=sep).encode()
