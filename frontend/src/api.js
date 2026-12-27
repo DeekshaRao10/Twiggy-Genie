@@ -50,6 +50,8 @@ export const api = {
   messages: (conversationId) =>
     request(`/conversations/${conversationId}/messages`),
 
+  cart: () => request('/cart'),
+
   chat: (conversationId, message) =>
     request('/agent/chat', {
       method: 'POST',

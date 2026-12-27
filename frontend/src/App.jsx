@@ -5,12 +5,91 @@ import {
   Plus, MessageSquare, Search, Settings, Menu,
   Paperclip, Sparkles, Leaf, User,
   PanelLeftClose, ArrowUp, LogOut,
-  LoaderCircle, Trash2
+  LoaderCircle, Trash2, ShoppingBasket, RefreshCw, X
 } from 'lucide-react'
 
 import Auth from './Auth'
 import { api } from './api'
 import './App.css'
+
+const TOOL_ACTIVITY_LABELS = new Map([
+  ['Searching restaurant options...', 'Searching restaurants'],
+  ['Checking the restaurant menu...', 'Fetching menu'],
+  ['Updating your cart...', 'Updating cart'],
+  ['Checking your cart...', 'Viewing cart'],
+  ['Preparing an order preview...', 'Previewing order'],
+  ['Checking your order status...', 'Tracking order'],
+  ['Checking cancellation eligibility...', 'Checking cancellation'],
+  ['Processing the order you confirmed...', 'Placing order'],
+])
+
+function renderAssistantText(text) {
+  const activityMessages = [...TOOL_ACTIVITY_LABELS.keys()]
+  const activityPattern = new RegExp(
+    `(${activityMessages.map(value =>
+      value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    ).join('|')})`,
+    'g'
+  )
+
+  return text.split(activityPattern).map((part, index) => {
+    const label = TOOL_ACTIVITY_LABELS.get(part)
+    return label
+      ? <span className="tool-activity" key={`${part}-${index}`}>{label}</span>
+      : part
+  })
+}
+
+function parseOrderPreview(text) {
+  const match = /Order preview:\r?\n([\s\S]*?)Reply [“"]yes, place the order[”"] to confirm\./.exec(text)
+  if (!match) return null
+
+  const lines = match[1].split(/\r?\n/)
+  const items = lines.flatMap(line => {
+    const item = /^-\s*(\d+)\s+×\s+(.+):\s*₹([\d,]+)$/.exec(line.trim())
+    return item
+      ? [{ quantity: item[1], name: item[2], subtotal: item[3] }]
+      : []
+  })
+  const deliveryFee = /^Delivery fee:\s*₹([\d,]+)$/.exec(
+    lines.find(line => line.startsWith('Delivery fee:')) || ''
+  )?.[1]
+  const total = /^Exact total:\s*₹([\d,]+)$/.exec(
+    lines.find(line => line.startsWith('Exact total:')) || ''
+  )?.[1]
+  const eta = /^Estimated delivery:\s*(.+)$/.exec(
+    lines.find(line => line.startsWith('Estimated delivery:')) || ''
+  )?.[1]
+  const address = /^Delivery address:\s*(.+)$/.exec(
+    lines.find(line => line.startsWith('Delivery address:')) || ''
+  )?.[1]
+
+  if (!items.length || !total) return null
+
+  return {
+    before: text.slice(0, match.index),
+    after: text.slice(match.index + match[0].length),
+    items,
+    deliveryFee,
+    total,
+    eta,
+    address,
+  }
+}
+
+function parseAdditionalConfirmation(text) {
+  const match = /Orders above ₹2,000 need an additional confirmation\.\s*The exact total is ₹([\d,]+)\./.exec(text)
+  return match ? { total: match[1] } : null
+}
+
+function formatRupees(value) {
+  const amount = Number(
+    typeof value === 'string' ? value.replace(/,/g, '') : value
+  )
+  return Number.isFinite(amount)
+    ? `₹${amount.toLocaleString('en-IN')}`
+    : '₹—'
+}
 
 function App() {
   const [user, setUser] = useState(null)
@@ -25,10 +104,16 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [error, setError] = useState('')
+  const [cart, setCart] = useState({ items: [], total: 0 })
+  const [cartLoading, setCartLoading] = useState(false)
+  const [cartError, setCartError] = useState('')
+  const [cartOpen, setCartOpen] = useState(false)
 
   const conversationIdRef = useRef(null)
   const messagesEndRef = useRef(null)
   const textareaRef = useRef(null)
+  const cartRequestRef = useRef(0)
+  const messageSequenceRef = useRef(0)
 
   // RESTORE LOGIN
   useEffect(() => {
@@ -62,11 +147,38 @@ function App() {
     }
   }, [user])
 
-  useEffect(() => {
-    if (user) {
-      loadConversations()
+  const loadCart = useCallback(async () => {
+    if (!user) return
+
+    const requestId = ++cartRequestRef.current
+    setCartLoading(true)
+    setCartError('')
+    try {
+      const nextCart = await api.cart()
+      if (cartRequestRef.current === requestId) {
+        setCart(nextCart)
+      }
+    } catch (err) {
+      if (cartRequestRef.current === requestId) {
+        setCartError(err.message || 'Unable to load your cart.')
+      }
+    } finally {
+      if (cartRequestRef.current === requestId) {
+        setCartLoading(false)
+      }
     }
-  }, [user, loadConversations])
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return undefined
+
+    const timer = window.setTimeout(() => {
+      void loadConversations()
+      void loadCart()
+    }, 0)
+
+    return () => window.clearTimeout(timer)
+  }, [user, loadConversations, loadCart])
 
   // AUTOMATIC SCROLL
   useEffect(() => {
@@ -126,12 +238,8 @@ function App() {
     setHistoryLoading(false)
   }
 
-  // SEND MESSAGE WITH STREAMING
-  async function sendMessage(e) {
-    e.preventDefault()
-
-    const text = message.trim()
-
+  async function submitMessage(value) {
+    const text = value.trim()
     if (
       !text ||
       loading ||
@@ -145,8 +253,10 @@ function App() {
 
     let activeId = conversationIdRef.current
 
-    const temporaryUserId = `user-${Date.now()}`
-    const temporaryAssistantId = `assistant-${Date.now()}`
+    const messageSequence = ++messageSequenceRef.current
+    const temporaryUserId = `user-${messageSequence}`
+    const temporaryAssistantId = `assistant-${messageSequence}`
+    let completeResponse = ''
 
     try {
       // CREATE CONVERSATION IF NEW
@@ -183,8 +293,6 @@ function App() {
       }
 
       // STREAM RESPONSE FROM TWIGGY
-      let completeResponse = ''
-
       await api.streamChat(
         activeId,
         text,
@@ -218,10 +326,7 @@ function App() {
         setMessages(previous =>
           previous.map(item => {
             if (item.id === temporaryUserId) {
-              return {
-                ...item,
-                id: `user-${Date.now()}`
-              }
+              return item
             }
 
             if (item.id === temporaryAssistantId) {
@@ -243,19 +348,46 @@ function App() {
     } catch (err) {
       if (conversationIdRef.current === activeId) {
         setError(
-          err.message || 'Unable to send your message.'
+          completeResponse.trim()
+            ? 'The connection was interrupted. The partial response is shown; try again if needed.'
+            : err.message || 'Unable to send your message.'
         )
 
-        // Remove unfinished assistant response
-        setMessages(previous =>
-          previous.filter(
-            item => item.id !== temporaryAssistantId
+        setMessages(previous => {
+          if (!completeResponse.trim()) {
+            return previous.filter(
+              item => item.id !== temporaryAssistantId
+            )
+          }
+
+          return previous.map(item =>
+            item.id === temporaryAssistantId
+              ? {
+                  ...item,
+                  text: `${completeResponse}\n\nConnection interrupted.`,
+                  streaming: false,
+                }
+              : item
           )
-        )
+        })
       }
     } finally {
+      if (
+        sessionStorage.getItem('twiggy_token') &&
+        /Updating your cart\.\.\.|Checking your cart\.\.\.|Processing the order you confirmed\.\.\.|Your order was placed\./.test(
+          completeResponse
+        )
+      ) {
+        await loadCart()
+      }
       setLoading(false)
     }
+  }
+
+  // SEND MESSAGE WITH STREAMING
+  function sendMessage(e) {
+    e.preventDefault()
+    return submitMessage(message)
   }
 
   // DELETE CONVERSATION
@@ -283,6 +415,7 @@ function App() {
   // LOGOUT
   function logout() {
     sessionStorage.removeItem('twiggy_token')
+    cartRequestRef.current += 1
 
     conversationIdRef.current = null
 
@@ -292,6 +425,9 @@ function App() {
     setConversationId(null)
     setMessage('')
     setError('')
+    setCart({ items: [], total: 0 })
+    setCartError('')
+    setCartOpen(false)
   }
 
   // SUGGESTIONS
@@ -313,6 +449,10 @@ function App() {
       text: 'Brainstorm something creative'
     }
   ]
+  const cartItemCount = cart.items.reduce(
+    (count, item) => count + item.quantity,
+    0
+  )
 
   // LOADING SCREEN
   if (checking) {
@@ -476,6 +616,17 @@ function App() {
 
           <div className="topbar-right">
 
+            <button
+              type="button"
+              className="cart-toggle"
+              onClick={() => setCartOpen(open => !open)}
+              aria-label={`Open cart, ${cartItemCount} items`}
+            >
+              <ShoppingBasket size={18} />
+              <span>Cart</span>
+              <span className="cart-count">{cartItemCount}</span>
+            </button>
+
             <div className="online-indicator"></div>
 
             <span className="online-text">
@@ -570,48 +721,142 @@ function App() {
             /* CHAT MESSAGES */
             <div className="messages-area">
 
-              {messages.map(item => (
-                <div
-                  className={`message-row ${
-                    item.sender === 'user'
-                      ? 'user-message-row'
-                      : 'assistant-message-row'
-                  }`}
-                  key={item.id}
-                >
+              {messages.map((item, index) => {
+                const preview = item.sender === 'assistant'
+                  ? parseOrderPreview(item.text)
+                  : null
+                const additionalConfirmation = item.sender === 'assistant'
+                  ? parseAdditionalConfirmation(item.text)
+                  : null
+                const canConfirm = (
+                  index === messages.length - 1 &&
+                  !item.streaming &&
+                  !loading &&
+                  !historyLoading
+                )
+                const toolFailure = (
+                  /I (?:could not|cannot) (?:access|place|verify)|operation could not be completed/i
+                    .test(item.text)
+                )
 
+                return (
                   <div
-                    className={`message-avatar ${
+                    className={`message-row ${
                       item.sender === 'user'
-                        ? 'user-avatar'
-                        : 'genie-avatar'
+                        ? 'user-message-row'
+                        : 'assistant-message-row'
                     }`}
+                    key={item.id}
                   >
-                    {item.sender === 'user'
-                      ? <User size={17} />
-                      : <Leaf size={17} />}
-                  </div>
 
-                  <div className="message-content">
-
-                    <span className="message-author">
+                    <div
+                      className={`message-avatar ${
+                        item.sender === 'user'
+                          ? 'user-avatar'
+                          : 'genie-avatar'
+                      }`}
+                    >
                       {item.sender === 'user'
-                        ? 'You'
-                        : 'Twiggy'}
-                    </span>
+                        ? <User size={17} />
+                        : <Leaf size={17} />}
+                    </div>
 
-                    <p>
-                      {item.text}
+                    <div className="message-content">
 
-                      {item.streaming && (
-                        <span className="streaming-cursor">▍</span>
+                      <span className="message-author">
+                        {item.sender === 'user'
+                          ? 'You'
+                          : 'Twiggy'}
+                      </span>
+
+                      {preview ? (
+                        <>
+                          {preview.before && (
+                            <p>{renderAssistantText(preview.before)}</p>
+                          )}
+                          <section className="order-preview-card" aria-label="Order preview">
+                            <h3>Order preview</h3>
+                            <ul>
+                              {preview.items.map((orderItem, itemIndex) => (
+                                <li key={`${orderItem.name}-${itemIndex}`}>
+                                  <span>
+                                    {orderItem.quantity} × {orderItem.name}
+                                  </span>
+                                  <strong>{formatRupees(orderItem.subtotal)}</strong>
+                                </li>
+                              ))}
+                            </ul>
+                            <div className="preview-total-row">
+                              <span>Delivery fee</span>
+                              <span>
+                                {preview.deliveryFee === undefined
+                                  ? 'Not itemized'
+                                  : formatRupees(preview.deliveryFee)}
+                              </span>
+                            </div>
+                            <div className="preview-total-row final-total">
+                              <span>Final total</span>
+                              <strong>{formatRupees(preview.total)}</strong>
+                            </div>
+                            {preview.eta && (
+                              <p className="preview-detail">
+                                Estimated delivery: {preview.eta}
+                              </p>
+                            )}
+                            {preview.address && (
+                              <p className="preview-detail">
+                                Delivering to: {preview.address}
+                              </p>
+                            )}
+                          </section>
+                          {preview.after && (
+                            <p>{renderAssistantText(preview.after)}</p>
+                          )}
+                          {item.streaming && (
+                            <span className="streaming-cursor">▍</span>
+                          )}
+                          {canConfirm && (
+                            <button
+                              type="button"
+                              className="order-confirm-button"
+                              onClick={() => submitMessage('Yes, place the order.')}
+                            >
+                              Confirm this order · {formatRupees(preview.total)}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <p className={toolFailure ? 'tool-failure' : ''}>
+                          {item.sender === 'assistant'
+                            ? renderAssistantText(item.text)
+                            : item.text}
+
+                          {item.streaming && (
+                            <span className="streaming-cursor">▍</span>
+                          )}
+                        </p>
                       )}
-                    </p>
+
+                      {!preview && additionalConfirmation && canConfirm && (
+                        <div className="additional-confirmation">
+                          <span>
+                            Additional confirmation required for orders above ₹2,000.
+                          </span>
+                          <button
+                            type="button"
+                            className="order-confirm-button"
+                            onClick={() => submitMessage('Yes.')}
+                          >
+                            Confirm {formatRupees(additionalConfirmation.total)}
+                          </button>
+                        </div>
+                      )}
+
+                    </div>
 
                   </div>
-
-                </div>
-              ))}
+                )
+              })}
 
               {/* THINKING INDICATOR */}
               {loading && messages.every(
@@ -732,6 +977,86 @@ function App() {
 
         </div>
       </main>
+
+      {cartOpen && (
+        <button
+          type="button"
+          className="cart-backdrop"
+          aria-label="Close cart panel"
+          onClick={() => setCartOpen(false)}
+        />
+      )}
+
+      <aside
+        className={`cart-panel ${cartOpen ? 'cart-panel-open' : ''}`}
+        aria-label="Your cart"
+      >
+        <div className="cart-panel-header">
+          <div>
+            <h2>Your cart</h2>
+            <span>{cartItemCount} {cartItemCount === 1 ? 'item' : 'items'}</span>
+          </div>
+          <div className="cart-panel-actions">
+            <button
+              type="button"
+              className="icon-button"
+              title="Refresh cart"
+              aria-label="Refresh cart"
+              onClick={loadCart}
+              disabled={cartLoading}
+            >
+              <RefreshCw size={16} className={cartLoading ? 'loading-icon' : ''} />
+            </button>
+            <button
+              type="button"
+              className="icon-button cart-close"
+              title="Close cart"
+              aria-label="Close cart"
+              onClick={() => setCartOpen(false)}
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        <div className="cart-panel-body">
+          {cartLoading && cart.items.length === 0 ? (
+            <p className="cart-state">
+              <LoaderCircle size={17} className="loading-icon" />
+              Loading your cart...
+            </p>
+          ) : cartError ? (
+            <div className="cart-error">
+              <p>{cartError}</p>
+              <button type="button" onClick={loadCart}>Try again</button>
+            </div>
+          ) : cart.items.length === 0 ? (
+            <p className="cart-state">Your cart is empty. Ask Twiggy to find something delicious.</p>
+          ) : (
+            cart.items.map((item, index) => (
+              <article className="cart-item" key={`${item.dish.id}-${index}`}>
+                <span className="cart-restaurant">{item.restaurant_name}</span>
+                <div className="cart-item-heading">
+                  <strong>{item.dish.name}</strong>
+                  <span>{formatRupees(item.dish.price)}</span>
+                </div>
+                <div className="cart-item-totals">
+                  <span>Qty {item.quantity}</span>
+                  <strong>Subtotal {formatRupees(item.line_total)}</strong>
+                </div>
+              </article>
+            ))
+          )}
+        </div>
+
+        <div className="cart-panel-footer">
+          <div className="cart-grand-total">
+            <span>Server total</span>
+            <strong>{formatRupees(cart.total)}</strong>
+          </div>
+          <p>Prices and totals are provided by Twiggy.</p>
+        </div>
+      </aside>
     </div>
   )
 }

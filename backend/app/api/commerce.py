@@ -2,7 +2,6 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
@@ -23,7 +22,7 @@ from app.db.database import get_db
 from app.db.models import User
 from app.db.commerce_models import (
     Cart,
-    CartItem,
+    Restaurant,
 )
 from app.services.commerce_service import (
     add_dish_to_cart,
@@ -37,6 +36,7 @@ from app.services.commerce_service import (
     order_details,
     place_order,
     preview_order,
+    remove_dish_from_cart,
     search_restaurants,
 )
 
@@ -102,7 +102,7 @@ def get_menu(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _, dishes = get_restaurant_menu(db, restaurant_id)
+    _, dishes = get_restaurant_menu(db, restaurant_id, current_user)
     return dishes
 
 
@@ -128,25 +128,12 @@ def remove_cart_item(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    cart = get_or_create_cart(db, current_user)
-    item = db.scalar(
-        select(CartItem).where(
-            CartItem.cart_id == cart.id,
-            CartItem.dish_id == dish_id,
-        )
+    cart = remove_dish_from_cart(
+        db,
+        current_user,
+        dish_id,
+        request.quantity if request is not None else None,
     )
-    if item is None:
-        raise HTTPException(status_code=404, detail="Cart item not found.")
-
-    if request is None or request.quantity is None:
-        db.delete(item)
-    else:
-        item.quantity -= request.quantity
-        if item.quantity <= 0:
-            db.delete(item)
-
-    db.commit()
-    db.refresh(cart)
     return build_cart_response(db, cart)
 
 
@@ -165,6 +152,14 @@ def build_cart_response(db: Session, cart: Cart):
         items=[
             CartItemResponse(
                 dish=DishResponse.model_validate(item["dish"]),
+                restaurant_name=(
+                    restaurant.name
+                    if (restaurant := db.get(
+                        Restaurant,
+                        item["dish"].restaurant_id,
+                    )) is not None
+                    else "Restaurant unavailable"
+                ),
                 quantity=item["quantity"],
                 line_total=item["line_total"],
             )
@@ -185,7 +180,13 @@ def preview(
         additional_confirmation_id=None,
         expires_at=confirmation.expires_at,
         items=items,
+        delivery_fee=0,
         total=confirmation.total,
+        budget=current_user.budget,
+        exceeds_budget=(
+            current_user.budget is not None
+            and confirmation.total > current_user.budget
+        ),
         eta_minutes=eta_minutes,
         delivery_address=current_user.delivery_address,
         requires_additional_confirmation=confirmation.total > 2000,

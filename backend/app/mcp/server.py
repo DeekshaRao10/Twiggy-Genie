@@ -32,6 +32,7 @@ from app.services.commerce_service import (
     order_details,
     place_order as place_order_service,
     preview_order as preview_order_service,
+    remove_dish_from_cart,
     search_restaurants as search_restaurants_service,
 )
 
@@ -203,7 +204,7 @@ def search_restaurants(
     rating: float | None = None,
     max_eta: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Search restaurants by city, cuisine, dietary compatibility, budget, and availability."""
+    """Search restaurants without relaxing the authenticated customer's diet or saved budget."""
     def run(db: Session, user: User):
         results = search_restaurants_service(
             db,
@@ -234,10 +235,20 @@ def search_restaurants(
 
 
 @mcp_server.tool()
-def get_menu(ctx: Context, restaurant_id: str) -> dict[str, Any]:
-    """Get a restaurant's menu, dietary attributes, allergens, prices, and availability."""
+def get_menu(
+    ctx: Context,
+    restaurant_id: str,
+    budget: int | None = None,
+) -> dict[str, Any]:
+    """Get only dishes that meet the authenticated customer's dietary and budget profile."""
+
     def run(db: Session, user: User):
-        restaurant, dishes = get_restaurant_menu(db, restaurant_id)
+        restaurant, dishes = get_restaurant_menu(
+            db,
+            restaurant_id,
+            user,
+            budget,
+        )
         return {
             "restaurant_id": restaurant.id,
             "restaurant_name": restaurant.name,
@@ -255,11 +266,20 @@ def get_menu(ctx: Context, restaurant_id: str) -> dict[str, Any]:
 def add_to_cart(
     ctx: Context,
     dish_id: str,
-    quantity: int = 1,
+    quantity: int | None = None,
+    action: Literal["add", "remove"] = "add",
 ) -> dict[str, Any]:
-    """Add a profile-compatible dish to the authenticated customer's cart."""
+    """Add to or remove from the authenticated customer's cart."""
     def run(db: Session, user: User):
-        cart = add_dish_to_cart(db, user, dish_id, quantity)
+        if action == "remove":
+            cart = remove_dish_from_cart(db, user, dish_id, quantity)
+        else:
+            cart = add_dish_to_cart(
+                db,
+                user,
+                dish_id,
+                quantity if quantity is not None else 1,
+            )
         return _cart_response_data(db, cart)
 
     return _authenticated_operation(ctx, run)
@@ -280,7 +300,13 @@ def preview_order(ctx: Context) -> dict[str, Any]:
             "confirmation_id": str(confirmation.id),
             "expires_at": confirmation.expires_at.isoformat(),
             "items": items,
+            "delivery_fee": 0,
             "total": confirmation.total,
+            "budget": user.budget,
+            "exceeds_budget": (
+                user.budget is not None
+                and confirmation.total > user.budget
+            ),
             "eta_minutes": eta_minutes,
             "delivery_address": user.delivery_address,
             "requires_additional_confirmation": confirmation.total > 2000,

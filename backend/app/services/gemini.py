@@ -25,14 +25,7 @@ class GeminiService:
         except Exception as primary_error:
 
             if "503" not in str(primary_error):
-                raise RuntimeError(
-                    f"Gemini API request failed: {primary_error}"
-                ) from primary_error
-
-            print(
-                f"Primary model {self.model} unavailable. "
-                f"Trying fallback model {self.fallback_model}..."
-            )
+                raise RuntimeError("Gemini API request failed.") from None
 
             try:
                 return self._generate(
@@ -42,10 +35,8 @@ class GeminiService:
 
             except Exception as fallback_error:
                 raise RuntimeError(
-                    f"Both Gemini models failed. "
-                    f"Primary: {primary_error}. "
-                    f"Fallback: {fallback_error}"
-                ) from fallback_error
+                    "Gemini request failed with primary and fallback models."
+                ) from None
 
     def stream_response(self, prompt: str):
 
@@ -82,21 +73,54 @@ class GeminiService:
 
                 # Never switch models after partial output.
                 if collected_text:
-                    raise RuntimeError(
-                        f"Streaming interrupted: {error}"
-                    ) from error
+                    raise RuntimeError("Gemini streaming interrupted.") from None
 
                 # Only try fallback for a 503 from the primary model.
                 if index == 0 and "503" in str(error):
-                    print(
-                        f"Primary model {model} unavailable. "
-                        f"Trying fallback model {self.fallback_model}..."
-                    )
                     continue
 
-                raise RuntimeError(
-                    f"Gemini streaming failed: {error}"
-                ) from error
+                raise RuntimeError("Gemini streaming failed.") from None
+
+    async def stream_tool_response(
+        self,
+        contents,
+        system_instruction: str,
+        tools,
+    ):
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            tools=tools,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                disable=True
+            ),
+            temperature=0.3,
+            max_output_tokens=2048,
+        )
+
+        for index, model in enumerate((self.model, self.fallback_model)):
+            received_response = False
+            try:
+                async for response in self.client.aio.models.generate_content_stream(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                ):
+                    received_response = received_response or bool(
+                        response.candidates
+                    )
+                    yield response
+
+                if not received_response:
+                    raise RuntimeError("Gemini returned an empty response.")
+                return
+            except Exception as error:
+                if (
+                    index == 0
+                    and not received_response
+                    and "503" in str(error)
+                ):
+                    continue
+                raise RuntimeError("Gemini request failed.") from None
 
     def _generate(self, model: str, prompt: str) -> str:
 

@@ -205,6 +205,7 @@ class RestaurantResponse(BaseModel):
 
 class CartItemResponse(BaseModel):
     dish: DishResponse
+    restaurant_name: str
     quantity: int
     line_total: int
 
@@ -227,7 +228,10 @@ class OrderPreviewResponse(BaseModel):
     additional_confirmation_id: UUID | None = None
     expires_at: datetime
     items: list[OrderPreviewItemResponse]
+    delivery_fee: int = 0
     total: int
+    budget: int | None = None
+    exceeds_budget: bool = False
     eta_minutes: int
     delivery_address: str | None
     requires_additional_confirmation: bool

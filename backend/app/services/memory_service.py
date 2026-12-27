@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from uuid import UUID
 
@@ -7,6 +8,9 @@ from sqlalchemy import func, select
 from app.db.database import SessionLocal
 from app.db.models import Memory
 from app.services.gemini import gemini_service
+
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryService:
@@ -209,8 +213,8 @@ User message:
 
             return saved_count
 
-        except Exception as error:
-            print(f"Memory extraction failed: {error}")
+        except Exception:
+            logger.warning("Memory extraction failed.")
             return 0
 
 

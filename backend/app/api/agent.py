@@ -6,7 +6,7 @@ from app.api.schemas import AgentChatRequest, AgentChatResponse
 from app.agent.agent_service import agent_service
 from app.db.database import get_db
 from app.db.models import User, Conversation
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, oauth2_scheme
 
 
 router = APIRouter(
@@ -20,9 +20,10 @@ router = APIRouter(
     response_model=AgentChatResponse,
     status_code=status.HTTP_200_OK
 )
-def chat_with_agent(
+async def chat_with_agent(
     request: AgentChatRequest,
     current_user: User = Depends(get_current_user),
+    access_token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ):
     conversation = db.get(
@@ -36,9 +37,10 @@ def chat_with_agent(
         )
 
     try:
-        response = agent_service.process_message(
+        response = await agent_service.process_message(
             message=request.message,
-            conversation_id=request.conversation_id
+            conversation_id=request.conversation_id,
+            access_token=access_token,
         )
 
         return AgentChatResponse(
@@ -67,9 +69,10 @@ def chat_with_agent(
 
 
 @router.post("/chat/stream")
-def stream_chat_with_agent(
+async def stream_chat_with_agent(
     request: AgentChatRequest,
     current_user: User = Depends(get_current_user),
+    access_token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ):
     conversation = db.get(
@@ -86,7 +89,8 @@ def stream_chat_with_agent(
     return StreamingResponse(
         agent_service.stream_message(
             message=request.message,
-            conversation_id=request.conversation_id
+            conversation_id=request.conversation_id,
+            access_token=access_token,
         ),
         media_type="text/plain; charset=utf-8",
         headers={

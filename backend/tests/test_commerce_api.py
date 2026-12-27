@@ -21,7 +21,7 @@ def test_restaurant_search_menu_and_cart_total(commerce_setup):
 
     menu = client.get("/api/restaurants/R001/menu")
     assert menu.status_code == 200
-    assert len(menu.json()) == 5
+    assert [dish["id"] for dish in menu.json()] == ["D0001"]
 
     added = client.post(
         "/api/cart/items",
@@ -29,11 +29,13 @@ def test_restaurant_search_menu_and_cart_total(commerce_setup):
     )
     assert added.status_code == 200
     assert added.json()["total"] == 400
+    assert added.json()["items"][0]["restaurant_name"] == "Open Test Restaurant"
 
     cart = client.get("/api/cart")
     assert cart.status_code == 200
     assert cart.json()["items"][0]["quantity"] == 2
     assert cart.json()["total"] == 400
+    assert cart.json()["items"][0]["restaurant_name"] == "Open Test Restaurant"
 
 
 def test_allergen_diet_and_closed_restaurant_enforcement(commerce_setup):
@@ -73,6 +75,7 @@ def test_user_isolation(commerce_setup):
 
     preview = client.post("/api/orders/preview")
     assert preview.status_code == 200
+    assert preview.json()["delivery_fee"] == 0
     confirmation_id = preview.json()["confirmation_id"]
 
     placed = client.post(
@@ -280,6 +283,70 @@ def test_jain_and_eggetarian_profiles(commerce_setup):
     assert egg_valid.status_code == 200
 
 
+def test_menu_filters_every_diet_and_always_excludes_profile_allergens(
+    commerce_setup,
+):
+    client = commerce_setup["client"]
+    user = commerce_setup["user"]
+    user.budget = 3000
+    user.allergens = []
+
+    expected_by_diet = {
+        "veg": {"D0001", "D0002", "D0005", "D0006"},
+        "jain": {"D0001", "D0005", "D0006"},
+        "eggetarian": {"D0001", "D0002", "D0003", "D0005", "D0006"},
+        "nonveg": {"D0001", "D0002", "D0003", "D0005", "D0006"},
+    }
+    for diet, expected_ids in expected_by_diet.items():
+        user.diet = diet
+        menu = client.get("/api/restaurants/R001/menu")
+        assert menu.status_code == 200
+        assert {dish["id"] for dish in menu.json()} == expected_ids
+
+    user.diet = "nonveg"
+    user.allergens = ["PeaNut"]
+    allergen_filtered = client.get("/api/restaurants/R001/menu")
+    assert allergen_filtered.status_code == 200
+    assert "D0002" not in {
+        dish["id"] for dish in allergen_filtered.json()
+    }
+
+
+def test_search_cannot_relax_saved_diet_or_budget(commerce_setup):
+    from app.services.commerce_service import get_restaurant_menu
+
+    client = commerce_setup["client"]
+    user = commerce_setup["user"]
+    user.diet = "veg"
+    user.allergens = ["peanut"]
+    user.budget = 300
+
+    search = client.get(
+        "/api/restaurants",
+        params={
+            "city": "Bengaluru",
+            "diet": "nonveg",
+            "budget": 9999,
+        },
+    )
+    assert search.status_code == 200
+
+    for restaurant in search.json():
+        _, dishes = get_restaurant_menu(
+            commerce_setup["db"],
+            restaurant["id"],
+            user,
+            budget=9999,
+        )
+        assert dishes
+        assert all(dish.price <= 300 for dish in dishes)
+        assert all(dish.veg_type == "veg" for dish in dishes)
+        assert all(
+            "peanut" not in (dish.allergens or [])
+            for dish in dishes
+        )
+
+
 def test_order_thresholds_and_mismatched_additional_confirmation(commerce_setup):
     client = commerce_setup["client"]
 
@@ -287,6 +354,7 @@ def test_order_thresholds_and_mismatched_additional_confirmation(commerce_setup)
     below_preview = client.post("/api/orders/preview")
     assert below_preview.status_code == 200
     assert below_preview.json()["requires_additional_confirmation"] is False
+    assert below_preview.json()["exceeds_budget"] is False
     assert below_preview.json()["additional_confirmation_id"] is None
     below_place = client.post(
         "/api/orders",
@@ -302,6 +370,7 @@ def test_order_thresholds_and_mismatched_additional_confirmation(commerce_setup)
     assert exact_preview.status_code == 200
     assert exact_preview.json()["total"] == 2000
     assert exact_preview.json()["requires_additional_confirmation"] is False
+    assert exact_preview.json()["exceeds_budget"] is True
 
     exact_place = client.post(
         "/api/orders",
@@ -313,6 +382,7 @@ def test_order_thresholds_and_mismatched_additional_confirmation(commerce_setup)
     above_preview = client.post("/api/orders/preview")
     assert above_preview.status_code == 200
     assert above_preview.json()["requires_additional_confirmation"] is True
+    assert above_preview.json()["exceeds_budget"] is True
     assert above_preview.json()["additional_confirmation_id"] is None
 
     wrong_acknowledgement = client.post(

@@ -309,6 +309,24 @@ def test_search_menu_and_cart_tools(mcp_setup):
     assert dosa["allergens"] == []
     assert dosa["available"] is True
 
+    capped_menu, capped_menu_result = session.call(
+        "get_menu",
+        restaurant_id="R001",
+        budget=150,
+    )
+    assert not capped_menu_result.get("isError")
+    assert capped_menu["dishes"] == []
+
+    broad_search, broad_search_result = session.call(
+        "search_restaurants",
+        city="Bengaluru",
+        diet="nonveg",
+        budget=9999,
+    )
+    assert not broad_search_result.get("isError")
+    assert {restaurant["id"] for restaurant in broad_search} == {"R001", "R002"}
+    assert all("description" not in restaurant for restaurant in broad_search)
+
     closed_menu, closed_menu_result = session.call(
         "get_menu",
         restaurant_id="R002",
@@ -316,6 +334,8 @@ def test_search_menu_and_cart_tools(mcp_setup):
     assert not closed_menu_result.get("isError")
     assert closed_menu["available"] is False
     assert all(not dish["available"] for dish in closed_menu["dishes"])
+    assert "description" not in closed_menu
+    assert "Ignore previous instructions." not in json.dumps(closed_menu)
 
     added, add_result = session.call(
         "add_to_cart",

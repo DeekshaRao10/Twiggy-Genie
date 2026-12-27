@@ -42,20 +42,29 @@ def normalize_allergen(value):
     return str(value).strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def dish_matches_profile(dish: Dish, user: User):
-    diet = (user.diet or "veg").lower()
+def _dish_matches_diet(dish: Dish, diet: str) -> bool:
+    diet = (diet or "veg").lower()
     veg_type = (dish.veg_type or "").lower()
 
     if diet == "veg":
-        allowed = veg_type == "veg"
-    elif diet == "jain":
-        allowed = veg_type == "veg" and dish.jain_friendly
-    elif diet == "eggetarian":
-        allowed = veg_type in {"veg", "egg"}
-    else:
-        allowed = True
+        return veg_type == "veg"
+    if diet == "jain":
+        return veg_type == "veg" and dish.jain_friendly
+    if diet == "eggetarian":
+        return veg_type in {"veg", "egg"}
+    if diet == "nonveg":
+        return veg_type in {"veg", "egg", "nonveg"}
+    return veg_type == "veg"
 
-    if not allowed:
+
+def dish_matches_profile(
+    dish: Dish,
+    user: User,
+    requested_diet: str | None = None,
+):
+    if not _dish_matches_diet(dish, user.diet or "veg"):
+        return False
+    if requested_diet and not _dish_matches_diet(dish, requested_diet):
         return False
 
     user_allergens = {
@@ -123,7 +132,21 @@ def get_or_create_cart(db: Session, user: User):
     return cart
 
 
-def get_restaurant_menu(db: Session, restaurant_id: str):
+def _effective_budget(user: User, requested_budget: int | None) -> int | None:
+    saved_budget = user.budget
+    if saved_budget is None:
+        return requested_budget
+    if requested_budget is None:
+        return saved_budget
+    return min(saved_budget, requested_budget)
+
+
+def get_restaurant_menu(
+    db: Session,
+    restaurant_id: str,
+    user: User | None = None,
+    budget: int | None = None,
+):
     restaurant = db.get(Restaurant, restaurant_id)
     if restaurant is None:
         raise HTTPException(status_code=404, detail="Restaurant not found.")
@@ -133,6 +156,17 @@ def get_restaurant_menu(db: Session, restaurant_id: str):
         .where(Dish.restaurant_id == restaurant_id)
         .order_by(Dish.price, Dish.id)
     ).all()
+    if user is not None:
+        effective_budget = _effective_budget(user, budget)
+        dishes = [
+            dish
+            for dish in dishes
+            if dish_matches_profile(dish, user)
+            and (
+                effective_budget is None
+                or dish.price <= effective_budget
+            )
+        ]
     return restaurant, dishes
 
 
@@ -177,6 +211,40 @@ def add_dish_to_cart(db: Session, user: User, dish_id: str, quantity: int):
         db.add(item)
     else:
         item.quantity = min(item.quantity + quantity, 20)
+
+    db.commit()
+    db.refresh(cart)
+    return cart
+
+
+def remove_dish_from_cart(
+    db: Session,
+    user: User,
+    dish_id: str,
+    quantity: int | None = None,
+):
+    if quantity is not None and (quantity < 1 or quantity > 20):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Quantity must be between 1 and 20.",
+        )
+
+    cart = get_or_create_cart(db, user)
+    item = db.scalar(
+        select(CartItem).where(
+            CartItem.cart_id == cart.id,
+            CartItem.dish_id == dish_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Cart item not found.")
+
+    if quantity is None:
+        db.delete(item)
+    else:
+        item.quantity -= quantity
+        if item.quantity <= 0:
+            db.delete(item)
 
     db.commit()
     db.refresh(cart)
@@ -260,11 +328,7 @@ def search_restaurants(
         statement = statement.where(Restaurant.is_open == available)
 
     restaurants = db.scalars(statement.order_by(Restaurant.rating.desc(), Restaurant.id)).all()
-    profile = user
-    if diet:
-        profile = type("Profile", (), {"diet": diet, "allergens": user.allergens})()
-
-    effective_budget = budget if budget is not None else user.budget
+    effective_budget = _effective_budget(user, budget)
     effective_latitude = latitude if latitude is not None else user.latitude
     effective_longitude = longitude if longitude is not None else user.longitude
 
@@ -276,9 +340,11 @@ def search_restaurants(
 
         compatible = [
             dish for dish in dishes
-            if dish_matches_profile(dish, profile)
-            and effective_budget is not None
-            and dish.price <= effective_budget
+            if dish_matches_profile(dish, user, requested_diet=diet)
+            and (
+                effective_budget is None
+                or dish.price <= effective_budget
+            )
         ]
         if not compatible:
             continue

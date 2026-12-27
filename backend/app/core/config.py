@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     MCP_ALLOWED_HOSTS: str = "localhost:*,127.0.0.1:*,[::1]:*"
+    MCP_SERVER_URL: str = "http://localhost:8000/mcp"
+    MCP_REQUEST_TIMEOUT_SECONDS: float = 30.0
 
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV_FILE,
