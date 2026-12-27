@@ -107,6 +107,37 @@ class MemoryService:
         message: str
     ) -> int:
 
+        normalized = " ".join(message.lower().split())
+        memory_hint_patterns = (
+            " i ",
+            "i'm ",
+            " i have ",
+            " i prefer ",
+            " i like ",
+            "my ",
+            "we ",
+            "allergic",
+            "allergy",
+            "vegetarian",
+            "non-vegetarian",
+            "nonvegetarian",
+            "vegan",
+            "jain",
+            "eggetarian",
+            "budget",
+            "favorite",
+            "favourite",
+            "delivery address",
+        )
+        if (
+            len(normalized) < 12
+            or not any(
+                pattern in f" {normalized} "
+                for pattern in memory_hint_patterns
+            )
+        ):
+            return 0
+
         prompt = f"""
 You are a memory extraction system for Twiggy Genie.
 

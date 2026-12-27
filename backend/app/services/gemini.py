@@ -1,3 +1,4 @@
+
 from google import genai
 from google.genai import types
 
@@ -25,7 +26,9 @@ class GeminiService:
         except Exception as primary_error:
 
             if "503" not in str(primary_error):
-                raise RuntimeError("Gemini API request failed.") from None
+                raise RuntimeError(
+                    "Gemini API request failed."
+                ) from None
 
             try:
                 return self._generate(
@@ -33,7 +36,7 @@ class GeminiService:
                     prompt=prompt
                 )
 
-            except Exception as fallback_error:
+            except Exception:
                 raise RuntimeError(
                     "Gemini request failed with primary and fallback models."
                 ) from None
@@ -73,13 +76,17 @@ class GeminiService:
 
                 # Never switch models after partial output.
                 if collected_text:
-                    raise RuntimeError("Gemini streaming interrupted.") from None
+                    raise RuntimeError(
+                        "Gemini streaming interrupted."
+                    ) from None
 
                 # Only try fallback for a 503 from the primary model.
                 if index == 0 and "503" in str(error):
                     continue
 
-                raise RuntimeError("Gemini streaming failed.") from None
+                raise RuntimeError(
+                    "Gemini streaming failed."
+                ) from None
 
     async def stream_tool_response(
         self,
@@ -97,30 +104,47 @@ class GeminiService:
             max_output_tokens=2048,
         )
 
-        for index, model in enumerate((self.model, self.fallback_model)):
+        for index, model in enumerate(
+            (self.model, self.fallback_model)
+        ):
             received_response = False
+
             try:
-                async for response in self.client.aio.models.generate_content_stream(
+                # IMPORTANT: Await the async stream before iterating.
+                stream = await self.client.aio.models.generate_content_stream(
                     model=model,
                     contents=contents,
                     config=config,
-                ):
+                )
+
+                async for response in stream:
                     received_response = received_response or bool(
                         response.candidates
                     )
+
                     yield response
 
                 if not received_response:
-                    raise RuntimeError("Gemini returned an empty response.")
+                    raise RuntimeError(
+                        "Gemini returned an empty response."
+                    )
+
                 return
+
             except Exception as error:
+
+                # Fallback only for a primary-model 503
+                # before receiving any response.
                 if (
                     index == 0
                     and not received_response
                     and "503" in str(error)
                 ):
                     continue
-                raise RuntimeError("Gemini request failed.") from None
+
+                raise RuntimeError(
+                    "Gemini request failed."
+                ) from None
 
     def _generate(self, model: str, prompt: str) -> str:
 

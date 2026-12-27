@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 760" role="img" aria-labelledby="title description">
+  <title id="title">Twiggy Genie kitchen illustration</title>
+  <description id="description">A hand-drawn chef and helper cooking a red pot of food with vegetables, herbs, plates, and restaurant details.</description>
+  <defs>
+    <filter id="rough" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="2" seed="8" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.4"/>
+    </filter>
+  </defs>
+
+  <g fill="none" stroke="#171717" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" filter="url(#rough)">
+    <path d="M55 644 C155 620 257 650 352 632 C458 611 561 628 704 598" opacity=".18"/>
+    <path d="M74 657 C188 636 314 670 420 647 C533 623 621 648 718 618" opacity=".12"/>
+
+    <!-- hanging menu board -->
+    <path d="M96 112 C78 126 78 155 96 168 M164 112 C182 126 182 155 164 168" stroke-width="5"/>
+    <rect x="62" y="70" width="136" height="54" rx="4" fill="#fff" transform="rotate(-2 130 97)"/>
+    <path d="M82 94 C105 80 125 105 145 91 C157 83 173 88 181 96" stroke="#B51232" stroke-width="5"/>
+    <path d="M83 108 C108 101 132 118 154 107 C163 103 174 106 181 111" stroke="#171717" stroke-width="3"/>
+
+    <!-- chef -->
+    <path d="M277 286 C259 266 253 239 263 214 C275 183 320 169 351 185 C379 199 388 230 374 258 C364 278 346 291 329 298" fill="#FFFFFF"/>
+    <path d="M265 220 C249 207 250 183 267 172 C281 163 300 170 306 183 C315 163 342 159 354 178 C371 164 397 176 397 196 C399 213 385 224 373 224" fill="#FFF5E9"/>
+    <path d="M268 224 C281 239 369 240 375 220" stroke="#B51232" stroke-width="5"/>
+    <path d="M285 245 C282 259 290 272 301 278" stroke-width="4"/>
+    <path d="M347 244 C352 260 343 274 331 278" stroke-width="4"/>
+    <circle cx="308" cy="225" r="4" fill="#171717" stroke="none"/>
+    <circle cx="352" cy="224" r="4" fill="#171717" stroke="none"/>
+    <path d="M316 259 C326 266 336 266 345 258" stroke="#B51232" stroke-width="4"/>
+    <path d="M299 290 C279 305 265 331 260 367 L246 505 L401 505 L389 371 C384 331 368 307 345 292" fill="#FFFFFF"/>
+    <path d="M300 292 C313 304 337 305 345 292" fill="#FFF5E9"/>
+    <path d="M320 309 L320 493" stroke-width="4"/>
+    <path d="M260 368 C219 383 190 413 173 450" fill="#FFF5E9"/>
+    <path d="M389 368 C429 380 454 402 477 431" fill="#FFF5E9"/>
+    <path d="M173 450 C160 469 166 488 184 493 C202 497 218 483 225 464" fill="#FFFFFF"/>
+    <path d="M477 431 C491 449 487 469 471 480 C454 489 438 478 431 458" fill="#FFFFFF"/>
+
+    <!-- apron and badge -->
+    <path d="M289 323 C315 340 350 340 370 322 L374 496 L283 496 Z" fill="#FFF5E9"/>
+    <path d="M299 350 C318 361 342 361 360 350" stroke="#B51232" stroke-width="4"/>
+    <circle cx="330" cy="399" r="23" fill="#FFFFFF"/>
+    <path d="M330 386 C321 398 321 409 330 419 C339 409 339 398 330 386 Z" fill="#B51232" stroke="none"/>
+    <path d="M319 401 C325 397 335 397 341 401" stroke="#171717" stroke-width="3"/>
+
+    <!-- second helper -->
+    <path d="M537 354 C519 331 519 304 532 282 C546 257 580 248 603 263 C627 278 634 307 621 331 C611 350 592 360 575 366" fill="#FFFFFF"/>
+    <path d="M530 290 C535 270 551 258 567 260 C579 250 599 260 601 276 C614 277 621 291 612 302 C598 294 582 298 575 309 C568 294 550 291 530 290 Z" fill="#FFF5E9"/>
+    <circle cx="557" cy="308" r="4" fill="#171717" stroke="none"/>
+    <circle cx="590" cy="306" r="4" fill="#171717" stroke="none"/>
+    <path d="M558 329 C568 337 582 336 590 327" stroke="#B51232" stroke-width="4"/>
+    <path d="M548 358 C523 376 514 406 510 445 L497 508 L635 508 L624 445 C618 402 604 376 585 360" fill="#FFFFFF"/>
+    <path d="M510 445 C481 440 456 425 436 402" fill="#FFF5E9"/>
+    <path d="M436 402 C423 393 411 400 409 414 C409 428 422 436 436 431" fill="#FFFFFF"/>
+
+    <!-- pot and stovetop -->
+    <path d="M198 500 C202 567 226 597 285 603 C356 611 430 600 445 502 Z" fill="#B51232"/>
+    <path d="M197 500 C244 520 400 520 446 499" fill="#FFF5E9"/>
+    <path d="M201 526 C258 544 386 547 442 525" stroke="#171717" stroke-width="4"/>
+    <path d="M198 500 C170 477 151 480 143 497 C137 514 151 525 169 521" fill="#FFFFFF"/>
+    <path d="M446 501 C475 477 497 483 502 499 C507 515 492 526 474 521" fill="#FFFFFF"/>
+    <path d="M151 497 C180 489 201 499 220 516" stroke="#171717" stroke-width="4"/>
+    <path d="M502 499 C471 488 454 499 436 516" stroke="#171717" stroke-width="4"/>
+    <rect x="180" y="603" width="286" height="28" rx="14" fill="#171717"/>
+    <path d="M260 631 L244 676 M386 631 L402 676" stroke-width="8"/>
+
+    <!-- steam and sparks -->
+    <path d="M274 482 C246 459 278 438 255 415 C238 398 251 375 270 364" stroke="#171717" stroke-width="5"/>
+    <path d="M331 477 C307 453 338 432 319 409 C305 391 320 370 340 357" stroke="#171717" stroke-width="5"/>
+    <path d="M387 479 C367 459 396 439 381 417 C367 398 378 382 393 371" stroke="#171717" stroke-width="5"/>
+    <path d="M245 138 l14 -20 l11 20 l20 10 l-20 9 l-12 20 l-10 -20 l-20 -9 Z" fill="#B51232" stroke-width="4"/>
+
+    <!-- vegetables -->
+    <path d="M92 520 C62 523 49 551 59 578 C69 605 112 610 130 584 C148 558 128 521 92 520 Z" fill="#FFF5E9"/>
+    <path d="M91 520 C82 502 67 491 51 488 M90 520 C105 500 120 491 136 491" stroke="#171717" stroke-width="5"/>
+    <path d="M94 520 C87 547 87 570 98 599" stroke="#B51232" stroke-width="4"/>
+    <path d="M624 532 C597 526 579 545 579 568 C579 595 605 611 628 600 C651 589 653 539 624 532 Z" fill="#B51232"/>
+    <path d="M617 532 C625 511 638 499 655 495" stroke="#171717" stroke-width="5"/>
+    <path d="M669 559 C647 563 637 581 643 598 C649 617 676 621 687 604 C698 587 690 558 669 559 Z" fill="#FFF5E9"/>
+    <path d="M670 557 C663 542 655 534 646 528" stroke="#171717" stroke-width="4"/>
+
+    <!-- food and plates -->
+    <ellipse cx="618" cy="682" rx="88" ry="24" fill="#FFFFFF"/>
+    <path d="M538 682 C565 703 643 706 706 681" stroke-width="4"/>
+    <path d="M573 680 C579 651 605 635 628 651 C645 663 662 652 679 663 C699 677 686 692 652 695 C619 698 581 694 573 680 Z" fill="#FFF5E9"/>
+    <circle cx="620" cy="666" r="7" fill="#B51232" stroke="none"/>
+    <circle cx="646" cy="678" r="7" fill="#B51232" stroke="none"/>
+    <path d="M597 654 C588 645 581 637 571 630 M651 655 C663 645 675 639 687 637" stroke="#171717" stroke-width="4"/>
+
+    <!-- small dishes -->
+    <ellipse cx="112" cy="689" rx="49" ry="14" fill="#FFFFFF"/>
+    <path d="M71 689 C87 708 138 708 153 688" stroke-width="4"/>
+    <path d="M89 681 C97 664 118 658 133 669 C144 677 140 688 128 690 C111 693 98 691 89 681 Z" fill="#B51232"/>
+
+    <!-- side whisk and spoon -->
+    <path d="M670 210 C706 232 714 269 691 288 C673 302 649 290 645 270 C640 247 656 220 670 210 Z" fill="#FFFFFF"/>
+    <path d="M670 210 C654 238 651 268 671 292 M683 218 C663 242 660 267 680 290 M695 231 C676 250 675 271 689 287" stroke-width="3"/>
+    <path d="M72 406 C99 388 113 400 109 420 C105 442 78 450 62 434 C50 421 57 414 72 406 Z" fill="#FFF5E9"/>
+    <path d="M109 420 C127 433 142 447 156 465" stroke-width="5"/>
+  </g>
+
+  <!-- hand-drawn food markings -->
+  <g fill="#B51232" stroke="none">
+    <circle cx="64" cy="214" r="5"/>
+    <circle cx="84" cy="193" r="3"/>
+    <circle cx="705" cy="168" r="5"/>
+    <circle cx="683" cy="144" r="3"/>
+    <circle cx="218" cy="178" r="4"/>
+  </g>
+</svg>

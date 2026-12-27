@@ -24,6 +24,7 @@ async function request(endpoint, options = {}) {
 }
 
 export const api = {
+  // AUTHENTICATION
   login: (email, password) =>
     request('/auth/login', {
       method: 'POST',
@@ -38,20 +39,43 @@ export const api = {
 
   me: () => request('/auth/me'),
 
+  // CONVERSATIONS
   conversations: (userId) =>
     request(`/conversations/user/${userId}`),
 
   createConversation: (userId, title) =>
     request('/conversations/', {
       method: 'POST',
-      body: JSON.stringify({ user_id: userId, title }),
+      body: JSON.stringify({
+        user_id: userId,
+        title,
+      }),
     }),
 
   messages: (conversationId) =>
     request(`/conversations/${conversationId}/messages`),
 
+  deleteConversation: (id) =>
+    request(`/conversations/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // BRANCH CONVERSATION
+  // Used by Edit and Regenerate.
+  // Creates a new conversation from the selected message history.
+  branchConversation: (conversationId, throughMessageId, title) =>
+    request(`/conversations/${conversationId}/branch`, {
+      method: 'POST',
+      body: JSON.stringify({
+        through_message_id: throughMessageId,
+        title,
+      }),
+    }),
+
+  // CART
   cart: () => request('/cart'),
 
+  // NORMAL CHAT
   chat: (conversationId, message) =>
     request('/agent/chat', {
       method: 'POST',
@@ -61,7 +85,7 @@ export const api = {
       }),
     }),
 
-  // NEW: Streaming chat
+  // STREAMING CHAT
   streamChat: async (conversationId, message, onChunk) => {
     const token = sessionStorage.getItem('twiggy_token')
 
@@ -79,11 +103,15 @@ export const api = {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
-      throw new Error(error.detail || 'Unable to generate response.')
+      throw new Error(
+        error.detail || 'Unable to generate response.'
+      )
     }
 
     if (!response.body) {
-      throw new Error('Streaming is not supported by this browser.')
+      throw new Error(
+        'Streaming is not supported by this browser.'
+      )
     }
 
     const reader = response.body.getReader()
@@ -97,7 +125,9 @@ export const api = {
 
         if (done) break
 
-        const chunk = decoder.decode(value, { stream: true })
+        const chunk = decoder.decode(value, {
+          stream: true,
+        })
 
         if (chunk) {
           completeResponse += chunk
@@ -113,13 +143,9 @@ export const api = {
       }
 
       return completeResponse
+
     } finally {
       reader.releaseLock()
     }
   },
-
-  deleteConversation: (id) =>
-    request(`/conversations/${id}`, {
-      method: 'DELETE',
-    }),
 }

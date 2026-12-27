@@ -86,6 +86,9 @@ async def stream_chat_with_agent(
             detail="Conversation not found."
         )
 
+    # Streaming continues after this route returns; do not hold a DB connection for it.
+    db.close()
+
     return StreamingResponse(
         agent_service.stream_message(
             message=request.message,

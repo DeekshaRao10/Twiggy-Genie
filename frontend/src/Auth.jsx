@@ -5,12 +5,13 @@ import {
   Mail,
   Lock,
   User,
-  Sparkles,
   Eye,
   EyeOff,
 } from 'lucide-react'
 
 import { api } from './api'
+import twiggyIllustration from './assets/twiggy-auth-illustration.svg'
+import twiggyRestaurantIllustration from './assets/twiggy-restaurant-illustration.svg'
 import './Auth.css'
 
 export default function Auth({ onAuthenticated }) {
@@ -19,6 +20,7 @@ export default function Auth({ onAuthenticated }) {
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
@@ -30,6 +32,13 @@ export default function Auth({ onAuthenticated }) {
     try {
       if (mode === 'register') {
         await api.register(email, password, name)
+        setMode('login')
+        setName('')
+        setEmail('')
+        setPassword('')
+        setShowPassword(false)
+        setSuccess('Account created successfully. Please sign in.')
+        return
       }
 
       const result = await api.login(email, password)
@@ -48,160 +57,175 @@ export default function Auth({ onAuthenticated }) {
   }
 
   function switchMode() {
-    setMode(mode === 'login' ? 'register' : 'login')
+    setMode(currentMode => currentMode === 'login' ? 'register' : 'login')
+    setName('')
+    setEmail('')
     setError('')
     setPassword('')
+    setSuccess('')
     setShowPassword(false)
   }
 
   return (
     <div className="auth-screen">
-      <div className="auth-card">
-
-        {/* BRAND */}
-        <div className="auth-brand">
-          <div className="auth-logo">
-            <Leaf size={29} />
+      <section
+        className={`auth-illustration auth-illustration-${mode}`}
+        aria-label={mode === 'login' ? 'Twiggy Genie kitchen illustration' : 'Twiggy Genie restaurant illustration'}
+      >
+        <div className="auth-art-brand">
+          <div className="auth-art-logo" aria-hidden="true">
+            <Leaf size={24} strokeWidth={2.4} />
           </div>
-
-          <span>twiggy</span>
-          <small>YOUR PERSONAL GENIE</small>
+          <div>
+            <span>twiggy</span>
+            <small>GENIE</small>
+          </div>
         </div>
 
-        {/* HEADING */}
-        <div className="auth-heading-icon">
-          <Sparkles size={21} />
+        <div className="auth-art-copy">
+          <p>{mode === 'login' ? 'Your kitchen wishes' : 'Pull up a chair'}</p>
+          <h2>
+            {mode === 'login'
+              ? 'Made wonderfully real.'
+              : 'There’s room at our table.'}
+          </h2>
         </div>
 
-        <h1>
-          {mode === 'login'
-            ? 'Welcome back.'
-            : 'Create your space.'}
-        </h1>
+        <img
+          className="auth-illustration-image"
+          src={mode === 'login' ? twiggyIllustration : twiggyRestaurantIllustration}
+          alt={mode === 'login'
+            ? 'Illustration of a Twiggy Genie chef preparing a meal in the kitchen'
+            : 'Illustration of a chef welcoming diners and presenting a meal'}
+        />
 
-        <p className="auth-description">
+        <p className="auth-art-footer">
           {mode === 'login'
-            ? 'Your little corner of possibility is waiting.'
-            : 'Let’s make something wonderful together.'}
+            ? 'Fresh finds · thoughtful bites · a little magic'
+            : 'Good company · generous plates · come as you are'}
         </p>
+      </section>
 
-        {/* FORM */}
-        <form onSubmit={handleSubmit}>
+      <main className="auth-form-panel">
+        <div className="auth-card">
+          <header className="auth-card-header">
+            <p className="auth-eyebrow">
+              {mode === 'login' ? 'Welcome back' : 'Join Twiggy Genie'}
+            </p>
+            <h1>
+              {mode === 'login'
+                ? 'Good food is waiting.'
+                : 'Create your food space.'}
+            </h1>
+            <p className="auth-description">
+              {mode === 'login'
+                ? 'Sign in to continue discovering and ordering.'
+                : 'Create your account and let us find your kind of meal.'}
+            </p>
+          </header>
 
-          {/* NAME */}
-          {mode === 'register' && (
+          <form onSubmit={handleSubmit}>
+            {mode === 'register' && (
+              <label className="auth-field">
+                <span>Your name</span>
+                <div className="auth-input">
+                  <User size={18} aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={e => setName(e.target.value)}
+                    placeholder="Your name"
+                    autoComplete="name"
+                    required
+                  />
+                </div>
+              </label>
+            )}
+
             <label className="auth-field">
-              <span>Your name</span>
-
+              <span>Email address</span>
               <div className="auth-input">
-                <User size={18} />
-
+                <Mail size={18} aria-hidden="true" />
                 <input
-                  type="text"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  placeholder="Your name"
+                  type="email"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="username"
                   required
                 />
               </div>
             </label>
-          )}
 
-          {/* EMAIL */}
-          <label className="auth-field">
-            <span>Email address</span>
+            <label className="auth-field">
+              <span>Password</span>
+              <div className="auth-input">
+                <Lock size={18} aria-hidden="true" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
+                  minLength={mode === 'register' ? 8 : undefined}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword
+                    ? <EyeOff size={18} />
+                    : <Eye size={18} />}
+                </button>
+              </div>
+            </label>
 
-            <div className="auth-input">
-              <Mail size={18} />
+            {success && (
+              <div className="auth-success" role="status">
+                {success}
+              </div>
+            )}
 
-              <input
-                type="email"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                required
-              />
-            </div>
-          </label>
+            {error && (
+              <div className="auth-error" role="alert">
+                {error}
+              </div>
+            )}
 
-          {/* PASSWORD */}
-          <label className="auth-field">
-            <span>Password</span>
+            <button
+              type="submit"
+              className="auth-submit"
+              disabled={loading}
+            >
+              {loading
+                ? 'Please wait...'
+                : mode === 'login'
+                  ? 'Sign in'
+                  : 'Sign up'}
+            </button>
+          </form>
 
-            <div className="auth-input">
-              <Lock size={18} />
+          <div className="auth-switch">
+            <span>
+              {mode === 'login'
+                ? "New to Twiggy?"
+                : 'Already have an account?'}
+            </span>
+            <button type="button" onClick={switchMode}>
+              {mode === 'login' ? 'Create an account' : 'Sign in'}
+            </button>
+          </div>
 
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
-                minLength={mode === 'register' ? 8 : undefined}
-                required
-              />
-
-              <button
-                type="button"
-                className="password-toggle"
-                onClick={() => setShowPassword(!showPassword)}
-                aria-label={
-                  showPassword ? 'Hide password' : 'Show password'
-                }
-                title={
-                  showPassword ? 'Hide password' : 'Show password'
-                }
-              >
-                {showPassword
-                  ? <EyeOff size={19} />
-                  : <Eye size={19} />}
-              </button>
-            </div>
-          </label>
-
-          {/* ERROR */}
-          {error && (
-            <div className="auth-error">
-              {error}
-            </div>
-          )}
-
-          {/* SUBMIT */}
-          <button
-            type="submit"
-            className="auth-submit"
-            disabled={loading}
-          >
-            {loading
-              ? 'Please wait...'
-              : mode === 'login'
-                ? 'Sign in'
-                : 'Create account'}
-          </button>
-
-        </form>
-
-        {/* SWITCH LOGIN / REGISTER */}
-        <div className="auth-switch">
-          {mode === 'login'
-            ? "Don't have an account?"
-            : 'Already have an account?'}
-
-          <button
-            type="button"
-            onClick={switchMode}
-          >
-            {mode === 'login'
-              ? 'Create one'
-              : 'Sign in'}
-          </button>
+          <p className="auth-footer">
+            <Leaf size={13} aria-hidden="true" />
+            A little magic, made for your table.
+          </p>
         </div>
-
-        {/* FOOTER */}
-        <p className="auth-footer">
-          A little magic, a lot of possibility.
-        </p>
-
-      </div>
+      </main>
     </div>
   )
 }

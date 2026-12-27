@@ -1,15 +1,16 @@
-
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Plus, MessageSquare, Search, Settings, Menu,
   Paperclip, Sparkles, Leaf, User,
   PanelLeftClose, ArrowUp, LogOut,
-  LoaderCircle, Trash2, ShoppingBasket, RefreshCw, X
+  LoaderCircle, Trash2, ShoppingBasket,
+  RefreshCw, X, Copy, Pencil, Check
 } from 'lucide-react'
 
 import Auth from './Auth'
 import { api } from './api'
+import restaurantIllustration from './assets/twiggy-restaurant-illustration.svg'
 import './App.css'
 
 const TOOL_ACTIVITY_LABELS = new Map([
@@ -34,6 +35,7 @@ function renderAssistantText(text) {
 
   return text.split(activityPattern).map((part, index) => {
     const label = TOOL_ACTIVITY_LABELS.get(part)
+
     return label
       ? <span className="tool-activity" key={`${part}-${index}`}>{label}</span>
       : part
@@ -42,24 +44,31 @@ function renderAssistantText(text) {
 
 function parseOrderPreview(text) {
   const match = /Order preview:\r?\n([\s\S]*?)Reply [“"]yes, place the order[”"] to confirm\./.exec(text)
+
   if (!match) return null
 
   const lines = match[1].split(/\r?\n/)
+
   const items = lines.flatMap(line => {
     const item = /^-\s*(\d+)\s+×\s+(.+):\s*₹([\d,]+)$/.exec(line.trim())
+
     return item
       ? [{ quantity: item[1], name: item[2], subtotal: item[3] }]
       : []
   })
+
   const deliveryFee = /^Delivery fee:\s*₹([\d,]+)$/.exec(
     lines.find(line => line.startsWith('Delivery fee:')) || ''
   )?.[1]
+
   const total = /^Exact total:\s*₹([\d,]+)$/.exec(
     lines.find(line => line.startsWith('Exact total:')) || ''
   )?.[1]
+
   const eta = /^Estimated delivery:\s*(.+)$/.exec(
     lines.find(line => line.startsWith('Estimated delivery:')) || ''
   )?.[1]
+
   const address = /^Delivery address:\s*(.+)$/.exec(
     lines.find(line => line.startsWith('Delivery address:')) || ''
   )?.[1]
@@ -79,6 +88,7 @@ function parseOrderPreview(text) {
 
 function parseAdditionalConfirmation(text) {
   const match = /Orders above ₹2,000 need an additional confirmation\.\s*The exact total is ₹([\d,]+)\./.exec(text)
+
   return match ? { total: match[1] } : null
 }
 
@@ -86,9 +96,24 @@ function formatRupees(value) {
   const amount = Number(
     typeof value === 'string' ? value.replace(/,/g, '') : value
   )
+
   return Number.isFinite(amount)
     ? `₹${amount.toLocaleString('en-IN')}`
     : '₹—'
+}
+
+function selectedConversationKey(userId) {
+  return `twiggy_selected_conversation:${userId}`
+}
+
+function normalizeMessages(data) {
+  return data
+    .filter(item => item.role === 'user' || item.role === 'assistant')
+    .map(item => ({
+      id: item.id,
+      text: item.content,
+      sender: item.role,
+    }))
 }
 
 function App() {
@@ -96,24 +121,156 @@ function App() {
   const [checking, setChecking] = useState(true)
 
   const [message, setMessage] = useState('')
-  const [messages, setMessages] = useState([])
+  const [messagesByConversation, setMessagesByConversation] = useState({})
   const [conversations, setConversations] = useState([])
   const [conversationId, setConversationId] = useState(null)
+  const [currentDraftKeyState, setCurrentDraftKeyState] = useState('new:0')
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [loading, setLoading] = useState(false)
+  const [activeRequest, setActiveRequest] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [error, setError] = useState('')
+  const [conversationErrors, setConversationErrors] = useState({})
   const [cart, setCart] = useState({ items: [], total: 0 })
   const [cartLoading, setCartLoading] = useState(false)
   const [cartError, setCartError] = useState('')
   const [cartOpen, setCartOpen] = useState(false)
 
+  // Message editing and copy feedback
+  const [editingMessageId, setEditingMessageId] = useState(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [messageNotice, setMessageNotice] = useState('')
+
   const conversationIdRef = useRef(null)
+  const selectionSequenceRef = useRef(0)
+  const historySequenceRef = useRef(0)
+  const historySequenceByConversationRef = useRef(new Map())
+  const conversationsRequestRef = useRef(0)
+  const requestInFlightRef = useRef(null)
+  const sessionSequenceRef = useRef(0)
+  const selectConversationRef = useRef(null)
+  const draftsRef = useRef({})
+  const draftSequenceRef = useRef(0)
+  const currentDraftKeyRef = useRef('new:0')
+  const conversationRestoreUserRef = useRef(null)
   const messagesEndRef = useRef(null)
   const textareaRef = useRef(null)
   const cartRequestRef = useRef(0)
   const messageSequenceRef = useRef(0)
+  const streamingRenderFrameRef = useRef(null)
+
+  const messages = useMemo(
+    () => conversationId
+      ? messagesByConversation[conversationId] || []
+      : [],
+    [conversationId, messagesByConversation]
+  )
+
+  const loading = Boolean(
+    activeRequest &&
+    (activeRequest.conversationId
+      ? activeRequest.conversationId === conversationId
+      : conversationId === null &&
+        activeRequest.draftKey === currentDraftKeyState)
+  )
+
+  function currentDraftKey() {
+    return conversationIdRef.current
+      ? `conversation:${conversationIdRef.current}`
+      : currentDraftKeyRef.current
+  }
+
+  function updateDraft(value) {
+    draftsRef.current[currentDraftKey()] = value
+    setMessage(value)
+  }
+
+  const refreshConversationMessages = useCallback(async id => {
+    const sessionSequence = sessionSequenceRef.current
+    const requestId = (historySequenceByConversationRef.current.get(id) || 0) + 1
+
+    historySequenceByConversationRef.current.set(id, requestId)
+
+    const data = await api.messages(id)
+
+    if (
+      sessionSequenceRef.current === sessionSequence &&
+      historySequenceByConversationRef.current.get(id) === requestId
+    ) {
+      setMessagesByConversation(previous => {
+        const loadedMessages = normalizeMessages(data)
+        const currentMessages = previous[id] || []
+
+        const pendingAssistant = currentMessages.find(
+          item => item.sender === 'assistant' && item.streaming
+        )
+
+        if (
+          pendingAssistant &&
+          loadedMessages[loadedMessages.length - 1]?.sender !== 'assistant'
+        ) {
+          loadedMessages.push(pendingAssistant)
+        }
+
+        return {
+          ...previous,
+          [id]: loadedMessages,
+        }
+      })
+    }
+  }, [])
+
+  // COPY MESSAGE
+  async function copyMessage(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+
+        document.body.appendChild(textarea)
+        textarea.select()
+
+        const copied = document.execCommand('copy')
+        textarea.remove()
+
+        if (!copied) {
+          throw new Error('Copy failed')
+        }
+      }
+
+      setMessageNotice('Copied to clipboard.')
+    } catch {
+      setMessageNotice('Unable to copy this message.')
+    }
+
+    window.setTimeout(() => {
+      setMessageNotice('')
+    }, 2000)
+  }
+
+  // START EDITING A USER MESSAGE
+  function startEditingMessage(item) {
+    if (
+      item.sender !== 'user' ||
+      loading ||
+      historyLoading ||
+      requestInFlightRef.current !== null
+    ) {
+      return
+    }
+
+    setEditingMessageId(item.id)
+    setEditDraft(item.text)
+    setMessageNotice('')
+
+    window.setTimeout(() => {
+      textareaRef.current?.focus()
+    }, 0)
+  }
 
   // RESTORE LOGIN
   useEffect(() => {
@@ -139,22 +296,60 @@ function App() {
   const loadConversations = useCallback(async () => {
     if (!user?.id) return
 
+    const sessionSequence = sessionSequenceRef.current
+    const requestId = ++conversationsRequestRef.current
+
     try {
       const data = await api.conversations(user.id)
-      setConversations(data)
+
+      if (
+        sessionSequenceRef.current === sessionSequence &&
+        conversationsRequestRef.current === requestId
+      ) {
+        setConversations(data)
+
+        if (
+          conversationRestoreUserRef.current !== user.id &&
+          selectionSequenceRef.current === 0
+        ) {
+          conversationRestoreUserRef.current = user.id
+
+          const storageKey = selectedConversationKey(user.id)
+          const selectedId = sessionStorage.getItem(storageKey)
+
+          const savedConversation = data.find(
+            item => item.id === selectedId
+          )
+
+          if (savedConversation) {
+            void selectConversationRef.current?.(savedConversation)
+          } else if (selectedId) {
+            sessionStorage.removeItem(storageKey)
+          }
+        }
+      }
     } catch (err) {
-      setError(err.message)
+      if (
+        sessionSequenceRef.current === sessionSequence &&
+        conversationsRequestRef.current === requestId
+      ) {
+        setError(err.message)
+      }
     }
   }, [user])
 
+  // LOAD CART
   const loadCart = useCallback(async () => {
     if (!user) return
 
     const requestId = ++cartRequestRef.current
+
     setCartLoading(true)
     setCartError('')
+
     try {
       const nextCart = await api.cart()
+
       if (cartRequestRef.current === requestId) {
         setCart(nextCart)
       }
@@ -184,78 +379,149 @@ function App() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
       behavior: 'smooth',
-      block: 'end'
+      block: 'end',
     })
   }, [messages, loading])
 
   // LOAD OLD MESSAGES
-  async function selectConversation(conversation) {
+  const selectConversation = useCallback(async conversation => {
+    const selectionSequence = ++selectionSequenceRef.current
+    const historySequence = ++historySequenceRef.current
+    const sessionSequence = sessionSequenceRef.current
+
     conversationIdRef.current = conversation.id
 
+    if (user?.id) {
+      sessionStorage.setItem(
+        selectedConversationKey(user.id),
+        conversation.id
+      )
+    }
+
     setConversationId(conversation.id)
-    setMessages([])
-    setMessage('')
-    setError('')
+    setMessage(draftsRef.current[`conversation:${conversation.id}`] || '')
+    setError(conversationErrors[conversation.id] || '')
     setHistoryLoading(true)
 
+    setEditingMessageId(null)
+    setEditDraft('')
+
     try {
-      const data = await api.messages(conversation.id)
-
-      if (conversationIdRef.current !== conversation.id) return
-
-      setMessages(
-        data
-          .filter(item =>
-            item.role === 'user' ||
-            item.role === 'assistant'
-          )
-          .map(item => ({
-            id: item.id,
-            text: item.content,
-            sender: item.role,
-          }))
-      )
-
+      await refreshConversationMessages(conversation.id)
     } catch (err) {
-      if (conversationIdRef.current === conversation.id) {
+      if (
+        sessionSequenceRef.current === sessionSequence &&
+        selectionSequenceRef.current === selectionSequence &&
+        conversationIdRef.current === conversation.id
+      ) {
         setError(err.message)
       }
     } finally {
-      if (conversationIdRef.current === conversation.id) {
+      if (
+        sessionSequenceRef.current === sessionSequence &&
+        historySequenceRef.current === historySequence
+      ) {
         setHistoryLoading(false)
+
+        if (conversationIdRef.current === conversation.id) {
+          textareaRef.current?.focus()
+        }
       }
     }
-  }
+  }, [conversationErrors, refreshConversationMessages, user])
+
+  useEffect(() => {
+    selectConversationRef.current = selectConversation
+  }, [selectConversation])
 
   // NEW CHAT
   function startNewChat() {
+    const wasConversationSelected = conversationIdRef.current !== null
+
+    selectionSequenceRef.current += 1
+    historySequenceRef.current += 1
     conversationIdRef.current = null
 
+    setEditingMessageId(null)
+    setEditDraft('')
+
+    if (user?.id) {
+      sessionStorage.removeItem(selectedConversationKey(user.id))
+    }
+
+    if (
+      requestInFlightRef.current !== null ||
+      (
+        wasConversationSelected &&
+        !(draftsRef.current[currentDraftKeyRef.current] || '').trim()
+      )
+    ) {
+      currentDraftKeyRef.current = `new:${++draftSequenceRef.current}`
+      setCurrentDraftKeyState(currentDraftKeyRef.current)
+    }
+
     setConversationId(null)
-    setMessages([])
-    setMessage('')
+    setMessage(draftsRef.current[currentDraftKeyRef.current] || '')
     setError('')
     setHistoryLoading(false)
+
+    textareaRef.current?.focus()
   }
 
-  async function submitMessage(value) {
+  // SEND MESSAGE
+  // allowDuringHistoryLoad is used when submitting immediately after creating
+  // a branch, because React state updates are asynchronous.
+  async function submitMessage(value, options = {}) {
     const text = value.trim()
+
     if (
       !text ||
-      loading ||
-      historyLoading ||
+      requestInFlightRef.current !== null ||
+      (historyLoading && !options.allowDuringHistoryLoad) ||
       !user
-    ) return
+    ) {
+      return
+    }
 
-    setMessage('')
+    const consumesComposerDraft = options.consumeDraft === false
+      ? false
+      : value === message
+
+    const submittedDraftKey = currentDraftKey()
+    const selectionSequence = selectionSequenceRef.current
+    const sessionSequence = sessionSequenceRef.current
+    const requestId = ++messageSequenceRef.current
+    const originalConversationId = conversationIdRef.current
+
+    requestInFlightRef.current = requestId
+
+    setActiveRequest({
+      requestId,
+      conversationId: originalConversationId,
+      draftKey: submittedDraftKey,
+    })
+
+    if (consumesComposerDraft) {
+      draftsRef.current[submittedDraftKey] = ''
+      setMessage('')
+    }
+
     setError('')
-    setLoading(true)
 
-    let activeId = conversationIdRef.current
+    if (originalConversationId) {
+      setConversationErrors(previous => {
+        const next = { ...previous }
+        delete next[originalConversationId]
+        return next
+      })
+    }
 
-    const messageSequence = ++messageSequenceRef.current
-    const temporaryUserId = `user-${messageSequence}`
-    const temporaryAssistantId = `assistant-${messageSequence}`
+    let activeId = originalConversationId
+    let optimisticMessagesAdded = false
+
+    const temporaryUserId = `user-${requestId}`
+    const temporaryAssistantId = `assistant-${requestId}`
+
     let completeResponse = ''
 
     try {
@@ -266,54 +532,108 @@ function App() {
           text.slice(0, 60)
         )
 
+        if (!conversation?.id) {
+          throw new Error('Unable to create a conversation.')
+        }
+
         activeId = conversation.id
 
-        conversationIdRef.current = activeId
-        setConversationId(activeId)
+        if (sessionSequenceRef.current === sessionSequence) {
+          setConversations(previous => [
+            conversation,
+            ...previous.filter(item => item.id !== conversation.id),
+          ])
 
-        loadConversations()
+          void loadConversations()
+        }
+
+        setActiveRequest(previous =>
+          previous?.requestId === requestId
+            ? { ...previous, conversationId: activeId }
+            : previous
+        )
+
+        const pendingDraft = draftsRef.current[submittedDraftKey] || ''
+
+        delete draftsRef.current[submittedDraftKey]
+
+        draftsRef.current[`conversation:${activeId}`] = pendingDraft
+
+        if (
+          selectionSequenceRef.current === selectionSequence &&
+          conversationIdRef.current === null &&
+          currentDraftKeyRef.current === submittedDraftKey
+        ) {
+          conversationIdRef.current = activeId
+          setConversationId(activeId)
+          setMessage(pendingDraft)
+
+          sessionStorage.setItem(
+            selectedConversationKey(user.id),
+            activeId
+          )
+        }
       }
 
       // DISPLAY USER MESSAGE
-      if (conversationIdRef.current === activeId) {
-        setMessages(previous => [
+      if (sessionSequenceRef.current === sessionSequence) {
+        setMessagesByConversation(previous => ({
           ...previous,
-          {
-            id: temporaryUserId,
-            text,
-            sender: 'user'
-          },
-          {
-            id: temporaryAssistantId,
-            text: '',
-            sender: 'assistant',
-            streaming: true
-          }
-        ])
+          [activeId]: [
+            ...(previous[activeId] || []),
+            {
+              id: temporaryUserId,
+              text,
+              sender: 'user',
+            },
+            {
+              id: temporaryAssistantId,
+              text: '',
+              sender: 'assistant',
+              streaming: true,
+            },
+          ],
+        }))
+
+        optimisticMessagesAdded = true
       }
 
       // STREAM RESPONSE FROM TWIGGY
       await api.streamChat(
         activeId,
         text,
-        (chunk) => {
+        chunk => {
           completeResponse += chunk
 
-          if (conversationIdRef.current === activeId) {
-            setMessages(previous =>
-              previous.map(item =>
-                item.id === temporaryAssistantId
-                  ? {
-                      ...item,
-                      text: completeResponse,
-                      streaming: true
-                    }
-                  : item
-              )
-            )
+          if (sessionSequenceRef.current === sessionSequence) {
+            if (streamingRenderFrameRef.current === null) {
+              streamingRenderFrameRef.current = window.requestAnimationFrame(() => {
+                streamingRenderFrameRef.current = null
+
+                if (sessionSequenceRef.current !== sessionSequence) return
+
+                setMessagesByConversation(previous => ({
+                  ...previous,
+                  [activeId]: (previous[activeId] || []).map(item =>
+                    item.id === temporaryAssistantId
+                      ? {
+                          ...item,
+                          text: completeResponse,
+                          streaming: true,
+                        }
+                      : item
+                  ),
+                }))
+              })
+            }
           }
         }
       )
+
+      if (streamingRenderFrameRef.current !== null) {
+        window.cancelAnimationFrame(streamingRenderFrameRef.current)
+        streamingRenderFrameRef.current = null
+      }
 
       if (!completeResponse.trim()) {
         throw new Error(
@@ -322,66 +642,324 @@ function App() {
       }
 
       // FINISH STREAMING
-      if (conversationIdRef.current === activeId) {
-        setMessages(previous =>
-          previous.map(item => {
-            if (item.id === temporaryUserId) {
-              return item
-            }
+      if (sessionSequenceRef.current === sessionSequence) {
+        setMessagesByConversation(previous => {
+          const current = previous[activeId] || []
+          const lastMessage = current[current.length - 1]
 
-            if (item.id === temporaryAssistantId) {
-              return {
-                ...item,
-                text: completeResponse,
-                streaming: false
-              }
-            }
-
-            return item
-          })
-        )
-      }
-
-      // REFRESH CONVERSATION HISTORY
-      loadConversations()
-
-    } catch (err) {
-      if (conversationIdRef.current === activeId) {
-        setError(
-          completeResponse.trim()
-            ? 'The connection was interrupted. The partial response is shown; try again if needed.'
-            : err.message || 'Unable to send your message.'
-        )
-
-        setMessages(previous => {
-          if (!completeResponse.trim()) {
-            return previous.filter(
-              item => item.id !== temporaryAssistantId
-            )
-          }
-
-          return previous.map(item =>
-            item.id === temporaryAssistantId
-              ? {
-                  ...item,
-                  text: `${completeResponse}\n\nConnection interrupted.`,
-                  streaming: false,
-                }
-              : item
+          const hasUser = current.some(
+            item => item.id === temporaryUserId
+          ) || (
+            lastMessage?.sender === 'user' &&
+            lastMessage.text === text
           )
+
+          const hasAssistant = current.some(
+            item => item.id === temporaryAssistantId
+          )
+
+          return {
+            ...previous,
+
+            [activeId]: [
+              ...(hasUser
+                ? current.map(item =>
+                    item.id === temporaryAssistantId
+                      ? {
+                          ...item,
+                          text: completeResponse,
+                          streaming: false,
+                        }
+                      : item
+                  )
+                : current),
+
+              ...(!hasUser
+                ? [{
+                    id: temporaryUserId,
+                    text,
+                    sender: 'user',
+                  }]
+                : []),
+
+              ...(!hasAssistant
+                ? [{
+                    id: temporaryAssistantId,
+                    text: completeResponse,
+                    sender: 'assistant',
+                    streaming: false,
+                  }]
+                : []),
+            ],
+          }
         })
       }
+
+      // REFRESH SAVED MESSAGES
+      if (sessionSequenceRef.current === sessionSequence) {
+        try {
+          await refreshConversationMessages(activeId)
+        } catch (refreshError) {
+          if (conversationIdRef.current === activeId) {
+            setError(
+              `Twiggy responded, but the saved conversation could not be refreshed: ${refreshError.message}`
+            )
+          }
+        }
+      }
+
+      if (sessionSequenceRef.current === sessionSequence) {
+        setConversationErrors(previous => {
+          if (!previous[activeId]) return previous
+
+          const next = { ...previous }
+          delete next[activeId]
+
+          return next
+        })
+
+        void loadConversations()
+      }
+
+    } catch (err) {
+      if (streamingRenderFrameRef.current !== null) {
+        window.cancelAnimationFrame(streamingRenderFrameRef.current)
+        streamingRenderFrameRef.current = null
+      }
+
+      const requestError = completeResponse.trim()
+        ? 'The connection was interrupted. The partial response is shown; try again if needed.'
+        : err.message || 'Unable to send your message.'
+
+      if (sessionSequenceRef.current === sessionSequence) {
+        if (activeId) {
+          setConversationErrors(previous => ({
+            ...previous,
+            [activeId]: requestError,
+          }))
+        }
+
+        const isCurrentConversation = activeId
+          ? conversationIdRef.current === activeId
+          : conversationIdRef.current === null &&
+            currentDraftKeyRef.current === submittedDraftKey
+
+        if (isCurrentConversation) {
+          setError(requestError)
+        }
+      }
+
+      if (
+        optimisticMessagesAdded &&
+        sessionSequenceRef.current === sessionSequence
+      ) {
+        setMessagesByConversation(previous => ({
+          ...previous,
+
+          [activeId]: completeResponse.trim()
+            ? (previous[activeId] || []).map(item =>
+                item.id === temporaryAssistantId
+                  ? {
+                      ...item,
+                      text: `${completeResponse}\n\nConnection interrupted.`,
+                      streaming: false,
+                    }
+                  : item
+              )
+            : (previous[activeId] || []).filter(
+                item =>
+                  item.id !== temporaryUserId &&
+                  item.id !== temporaryAssistantId
+              ),
+        }))
+      }
+
+      if (
+        consumesComposerDraft &&
+        !completeResponse.trim() &&
+        sessionSequenceRef.current === sessionSequence
+      ) {
+        const restoreDraftKey = activeId
+          ? `conversation:${activeId}`
+          : submittedDraftKey
+
+        if (!(draftsRef.current[restoreDraftKey] || '').trim()) {
+          draftsRef.current[restoreDraftKey] = text
+        }
+
+        if (currentDraftKey() === restoreDraftKey) {
+          setMessage(text)
+        }
+      }
+
     } finally {
       if (
+        sessionSequenceRef.current === sessionSequence &&
         sessionStorage.getItem('twiggy_token') &&
         /Updating your cart\.\.\.|Checking your cart\.\.\.|Processing the order you confirmed\.\.\.|Your order was placed\./.test(
           completeResponse
         )
       ) {
-        await loadCart()
+        void loadCart()
       }
-      setLoading(false)
+
+      if (requestInFlightRef.current === requestId) {
+        requestInFlightRef.current = null
+
+        setActiveRequest(previous =>
+          previous?.requestId === requestId ? null : previous
+        )
+      }
     }
+  }
+
+  // CREATE A BRANCH AND SEND AN EDITED OR REGENERATED MESSAGE
+  async function branchAndSend(throughMessageId, text) {
+    const cleanText = text.trim()
+
+    if (
+      !conversationIdRef.current ||
+      requestInFlightRef.current !== null ||
+      !cleanText
+    ) {
+      return
+    }
+
+    const sourceId = conversationIdRef.current
+
+    const sourceConversation = conversations.find(
+      item => item.id === sourceId
+    )
+
+    const sessionSequence = sessionSequenceRef.current
+
+    try {
+      setError('')
+      setHistoryLoading(true)
+
+      const branch = await api.branchConversation(
+        sourceId,
+        throughMessageId,
+        sourceConversation?.title
+          ? `${sourceConversation.title} (edited)`
+          : 'Edited conversation'
+      )
+
+      if (!branch?.id) {
+        throw new Error('Unable to create the edited conversation.')
+      }
+
+      const branchMessages = await api.messages(branch.id)
+
+      if (sessionSequenceRef.current !== sessionSequence) {
+        return
+      }
+
+      const normalized = normalizeMessages(branchMessages)
+
+      // Switch to the new branch.
+      conversationIdRef.current = branch.id
+
+      selectionSequenceRef.current += 1
+      historySequenceRef.current += 1
+
+      setConversationId(branch.id)
+
+      if (user?.id) {
+        sessionStorage.setItem(
+          selectedConversationKey(user.id),
+          branch.id
+        )
+      }
+
+      setMessagesByConversation(previous => ({
+        ...previous,
+        [branch.id]: normalized,
+      }))
+
+      setConversations(previous => [
+        branch,
+        ...previous.filter(item => item.id !== branch.id),
+      ])
+
+      draftsRef.current[`conversation:${branch.id}`] = ''
+
+      setMessage('')
+      setEditingMessageId(null)
+      setEditDraft('')
+      setHistoryLoading(false)
+
+      void loadConversations()
+
+      // Submit to the branch using the existing streaming implementation.
+      // The bypass is needed because React may still have the previous
+      // historyLoading value in this render.
+      await submitMessage(cleanText, {
+        allowDuringHistoryLoad: true,
+        consumeDraft: false,
+      })
+
+    } catch (err) {
+      if (sessionSequenceRef.current === sessionSequence) {
+        setHistoryLoading(false)
+        setError(err.message || 'Unable to create the edited conversation.')
+      }
+    }
+  }
+
+  // SAVE EDITED MESSAGE
+  async function saveEditedMessage() {
+    const index = messages.findIndex(
+      item => item.id === editingMessageId
+    )
+
+    if (index === -1 || !editDraft.trim()) return
+
+    if (requestInFlightRef.current !== null) return
+
+    // Copy only the history before the edited message.
+    const previousMessage = messages[index - 1]
+
+    const throughMessageId = previousMessage
+      ? previousMessage.id
+      : null
+
+    await branchAndSend(
+      throughMessageId,
+      editDraft
+    )
+  }
+
+  // REGENERATE ASSISTANT RESPONSE
+  async function regenerateMessage(index) {
+    const assistantMessage = messages[index]
+
+    if (
+      assistantMessage?.sender !== 'assistant' ||
+      loading ||
+      historyLoading ||
+      requestInFlightRef.current !== null
+    ) {
+      return
+    }
+
+    // Find the user message that generated this response.
+    let previousUserMessage = null
+
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i].sender === 'user') {
+        previousUserMessage = messages[i]
+        break
+      }
+    }
+
+    if (!previousUserMessage) return
+
+    // Branch through the user message, excluding the old response.
+    await branchAndSend(
+      previousUserMessage.id,
+      previousUserMessage.text
+    )
   }
 
   // SEND MESSAGE WITH STREAMING
@@ -414,17 +992,49 @@ function App() {
 
   // LOGOUT
   function logout() {
+    sessionSequenceRef.current += 1
+    conversationsRequestRef.current += 1
+    historySequenceRef.current += 1
+    selectionSequenceRef.current = 0
+
+    requestInFlightRef.current = null
+    setActiveRequest(null)
+
     sessionStorage.removeItem('twiggy_token')
+
     cartRequestRef.current += 1
+
+    if (streamingRenderFrameRef.current !== null) {
+      window.cancelAnimationFrame(streamingRenderFrameRef.current)
+      streamingRenderFrameRef.current = null
+    }
 
     conversationIdRef.current = null
 
+    if (user?.id) {
+      sessionStorage.removeItem(selectedConversationKey(user.id))
+    }
+
+    conversationRestoreUserRef.current = null
+
     setUser(null)
-    setMessages([])
+    setMessagesByConversation({})
     setConversations([])
     setConversationId(null)
+    setConversationErrors({})
+
+    draftsRef.current = {}
+
+    currentDraftKeyRef.current = `new:${++draftSequenceRef.current}`
+
+    setCurrentDraftKeyState(currentDraftKeyRef.current)
     setMessage('')
     setError('')
+
+    setEditingMessageId(null)
+    setEditDraft('')
+    setMessageNotice('')
+
     setCart({ items: [], total: 0 })
     setCartError('')
     setCartOpen(false)
@@ -433,22 +1043,31 @@ function App() {
   // SUGGESTIONS
   const suggestions = [
     {
-      title: 'Help me plan',
-      text: 'Organise my day and priorities'
+      icon: Search,
+      title: 'Find restaurants',
+      text: 'Browse options around your city',
+      prompt: 'Find restaurants in my city',
     },
     {
-      title: 'Write something',
-      text: 'Create emails, notes and ideas'
+      icon: Leaf,
+      title: 'Find a meal',
+      text: 'Get ideas that match your preferences',
+      prompt: 'Help me find a meal that matches my preferences',
     },
     {
-      title: 'Learn something',
-      text: 'Explain a topic in simple words'
+      icon: MessageSquare,
+      title: 'Explore a menu',
+      text: 'See dishes and their details',
+      prompt: 'Show me restaurant menus',
     },
     {
-      title: 'Explore ideas',
-      text: 'Brainstorm something creative'
-    }
+      icon: ShoppingBasket,
+      title: 'Check my cart',
+      text: 'Review items and the current total',
+      prompt: 'Show my cart',
+    },
   ]
+
   const cartItemCount = cart.items.reduce(
     (count, item) => count + item.quantity,
     0
@@ -659,49 +1278,64 @@ function App() {
             /* WELCOME SCREEN */
             <div className="welcome-screen">
 
-              <div className="welcome-symbol">
-                <div className="symbol-glow"></div>
+              <div className="welcome-intro">
+                <div className="welcome-intro-copy">
 
-                <Leaf size={37} strokeWidth={1.4} />
+                  <div className="welcome-symbol">
+                    <div className="symbol-glow"></div>
 
-                <Sparkles
-                  className="symbol-sparkle"
-                  size={18}
+                    <Leaf size={37} strokeWidth={1.4} />
+
+                    <Sparkles
+                      className="symbol-sparkle"
+                      size={18}
+                    />
+                  </div>
+
+                  <p className="welcome-eyebrow">
+                    YOUR TABLE, YOUR WAY
+                  </p>
+
+                  <h1>
+                    Hello, {user.display_name || 'there'}
+                    <span className="heading-period">.</span>
+                    <br />
+
+                    <span className="heading-gradient">
+                      What are we craving?
+                    </span>
+                  </h1>
+
+                  <p className="welcome-description">
+                    I'm Twiggy. I can help you discover restaurants, explore
+                    menus, manage your cart, and follow your orders.
+                  </p>
+
+                </div>
+
+                <img
+                  className="welcome-illustration"
+                  src={restaurantIllustration}
+                  alt=""
+                  aria-hidden="true"
                 />
+
               </div>
-
-              <p className="welcome-eyebrow">
-                A LITTLE MAGIC, A LOT OF POSSIBILITY
-              </p>
-
-              <h1>
-                Hello, {user.display_name || 'there'}
-                <span className="heading-period">.</span>
-                <br />
-
-                <span className="heading-gradient">
-                  What shall we create?
-                </span>
-              </h1>
-
-              <p className="welcome-description">
-                I'm Twiggy, your personal AI companion.
-                <br className="desktop-break" />
-                Think of something. I'll help you make it happen.
-              </p>
 
               <div className="suggestion-grid">
 
-                {suggestions.map((item, index) => (
+                {suggestions.map(item => (
                   <button
                     className="suggestion-card"
-                    key={index}
+                    key={item.title}
                     onClick={() => {
-                      setMessage(item.title + ': ')
+                      updateDraft(item.prompt)
                       textareaRef.current?.focus()
                     }}
                   >
-                    <span className="suggestion-icon">?</span>
+                    <span className="suggestion-icon">
+                      <item.icon size={17} strokeWidth={1.8} />
+                    </span>
 
                     <span className="suggestion-title">
                       {item.title}
@@ -725,15 +1359,18 @@ function App() {
                 const preview = item.sender === 'assistant'
                   ? parseOrderPreview(item.text)
                   : null
+
                 const additionalConfirmation = item.sender === 'assistant'
                   ? parseAdditionalConfirmation(item.text)
                   : null
+
                 const canConfirm = (
                   index === messages.length - 1 &&
                   !item.streaming &&
-                  !loading &&
+                  !activeRequest &&
                   !historyLoading
                 )
+
                 const toolFailure = (
                   /I (?:could not|cannot) (?:access|place|verify)|operation could not be completed/i
                     .test(item.text)
@@ -774,47 +1411,63 @@ function App() {
                           {preview.before && (
                             <p>{renderAssistantText(preview.before)}</p>
                           )}
-                          <section className="order-preview-card" aria-label="Order preview">
+
+                          <section
+                            className="order-preview-card"
+                            aria-label="Order preview"
+                          >
                             <h3>Order preview</h3>
+
                             <ul>
                               {preview.items.map((orderItem, itemIndex) => (
                                 <li key={`${orderItem.name}-${itemIndex}`}>
                                   <span>
                                     {orderItem.quantity} × {orderItem.name}
                                   </span>
-                                  <strong>{formatRupees(orderItem.subtotal)}</strong>
+
+                                  <strong>
+                                    {formatRupees(orderItem.subtotal)}
+                                  </strong>
                                 </li>
                               ))}
                             </ul>
+
                             <div className="preview-total-row">
                               <span>Delivery fee</span>
+
                               <span>
                                 {preview.deliveryFee === undefined
                                   ? 'Not itemized'
                                   : formatRupees(preview.deliveryFee)}
                               </span>
                             </div>
+
                             <div className="preview-total-row final-total">
                               <span>Final total</span>
                               <strong>{formatRupees(preview.total)}</strong>
                             </div>
+
                             {preview.eta && (
                               <p className="preview-detail">
                                 Estimated delivery: {preview.eta}
                               </p>
                             )}
+
                             {preview.address && (
                               <p className="preview-detail">
                                 Delivering to: {preview.address}
                               </p>
                             )}
                           </section>
+
                           {preview.after && (
                             <p>{renderAssistantText(preview.after)}</p>
                           )}
+
                           {item.streaming && (
                             <span className="streaming-cursor">▍</span>
                           )}
+
                           {canConfirm && (
                             <button
                               type="button"
@@ -839,9 +1492,11 @@ function App() {
 
                       {!preview && additionalConfirmation && canConfirm && (
                         <div className="additional-confirmation">
+
                           <span>
                             Additional confirmation required for orders above ₹2,000.
                           </span>
+
                           <button
                             type="button"
                             className="order-confirm-button"
@@ -849,6 +1504,59 @@ function App() {
                           >
                             Confirm {formatRupees(additionalConfirmation.total)}
                           </button>
+
+                        </div>
+                      )}
+
+                      {/* MESSAGE ACTIONS */}
+                      {!item.streaming && (
+                        <div className="message-actions">
+
+                          <button
+                            type="button"
+                            className="message-action-button"
+                            title="Copy message"
+                            aria-label="Copy message"
+                            onClick={() => copyMessage(item.text)}
+                          >
+                            <Copy size={14} />
+                          </button>
+
+                          {item.sender === 'user' && (
+                            <button
+                              type="button"
+                              className="message-action-button"
+                              title="Edit message"
+                              aria-label="Edit message"
+                              disabled={
+                                loading ||
+                                historyLoading ||
+                                requestInFlightRef.current !== null
+                              }
+                              onClick={() => startEditingMessage(item)}
+                            >
+                              <Pencil size={14} />
+                            </button>
+                          )}
+
+                          {item.sender === 'assistant' &&
+                            index === messages.length - 1 && (
+                              <button
+                                type="button"
+                                className="message-action-button"
+                                title="Regenerate response"
+                                aria-label="Regenerate response"
+                                disabled={
+                                  loading ||
+                                  historyLoading ||
+                                  requestInFlightRef.current !== null
+                                }
+                                onClick={() => regenerateMessage(index)}
+                              >
+                                <RefreshCw size={14} />
+                              </button>
+                            )}
+
                         </div>
                       )}
 
@@ -899,8 +1607,81 @@ function App() {
             </div>
           )}
 
+          {/* COPY NOTICE */}
+          {messageNotice && (
+            <div className="message-notice">
+              {messageNotice}
+            </div>
+          )}
+
           {/* MESSAGE COMPOSER */}
           <div className="composer-wrapper">
+
+            {/* EDIT MESSAGE PANEL */}
+            {editingMessageId && (
+              <div className="edit-message-panel">
+
+                <div className="edit-message-heading">
+                  <Pencil size={15} />
+                  <span>Editing your message</span>
+                </div>
+
+                <textarea
+                  value={editDraft}
+                  onChange={e => setEditDraft(e.target.value)}
+                  rows={3}
+                  aria-label="Edit your message"
+                  placeholder="Edit your message..."
+                  onKeyDown={e => {
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault()
+
+                      if (editDraft.trim()) {
+                        void saveEditedMessage()
+                      }
+                    }
+
+                    if (e.key === 'Escape') {
+                      setEditingMessageId(null)
+                      setEditDraft('')
+                    }
+                  }}
+                />
+
+                <div className="edit-message-actions">
+
+                  <button
+                    type="button"
+                    className="edit-cancel-button"
+                    onClick={() => {
+                      setEditingMessageId(null)
+                      setEditDraft('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    type="button"
+                    className="edit-save-button"
+                    disabled={
+                      !editDraft.trim() ||
+                      loading ||
+                      historyLoading
+                    }
+                    onClick={saveEditedMessage}
+                  >
+                    <Check size={15} />
+                    Save and submit
+                  </button>
+
+                </div>
+              </div>
+            )}
 
             <form
               className="message-composer"
@@ -910,7 +1691,7 @@ function App() {
               <textarea
                 ref={textareaRef}
                 value={message}
-                onChange={e => setMessage(e.target.value)}
+                onChange={e => updateDraft(e.target.value)}
                 onKeyDown={e => {
                   if (
                     e.key === 'Enter' &&
@@ -921,7 +1702,7 @@ function App() {
 
                     if (
                       message.trim() &&
-                      !loading &&
+                      requestInFlightRef.current === null &&
                       !historyLoading
                     ) {
                       e.currentTarget.form.requestSubmit()
@@ -930,7 +1711,6 @@ function App() {
                 }}
                 placeholder="Message Twiggy..."
                 rows={1}
-                disabled={loading || historyLoading}
               />
 
               <div className="composer-bottom">
@@ -957,7 +1737,7 @@ function App() {
                   className="send-button"
                   disabled={
                     !message.trim() ||
-                    loading ||
+                    activeRequest !== null ||
                     historyLoading
                   }
                   aria-label="Send message"
@@ -978,6 +1758,7 @@ function App() {
         </div>
       </main>
 
+      {/* CART BACKDROP */}
       {cartOpen && (
         <button
           type="button"
@@ -987,16 +1768,23 @@ function App() {
         />
       )}
 
+      {/* CART PANEL */}
       <aside
         className={`cart-panel ${cartOpen ? 'cart-panel-open' : ''}`}
         aria-label="Your cart"
       >
+
         <div className="cart-panel-header">
+
           <div>
             <h2>Your cart</h2>
-            <span>{cartItemCount} {cartItemCount === 1 ? 'item' : 'items'}</span>
+            <span>
+              {cartItemCount} {cartItemCount === 1 ? 'item' : 'items'}
+            </span>
           </div>
+
           <div className="cart-panel-actions">
+
             <button
               type="button"
               className="icon-button"
@@ -1005,8 +1793,12 @@ function App() {
               onClick={loadCart}
               disabled={cartLoading}
             >
-              <RefreshCw size={16} className={cartLoading ? 'loading-icon' : ''} />
+              <RefreshCw
+                size={16}
+                className={cartLoading ? 'loading-icon' : ''}
+              />
             </button>
+
             <button
               type="button"
               className="icon-button cart-close"
@@ -1016,47 +1808,78 @@ function App() {
             >
               <X size={18} />
             </button>
+
           </div>
         </div>
 
         <div className="cart-panel-body">
+
           {cartLoading && cart.items.length === 0 ? (
+
             <p className="cart-state">
               <LoaderCircle size={17} className="loading-icon" />
               Loading your cart...
             </p>
+
           ) : cartError ? (
+
             <div className="cart-error">
               <p>{cartError}</p>
-              <button type="button" onClick={loadCart}>Try again</button>
+              <button type="button" onClick={loadCart}>
+                Try again
+              </button>
             </div>
+
           ) : cart.items.length === 0 ? (
-            <p className="cart-state">Your cart is empty. Ask Twiggy to find something delicious.</p>
+
+            <p className="cart-state">
+              Your cart is empty. Ask Twiggy to find something delicious.
+            </p>
+
           ) : (
+
             cart.items.map((item, index) => (
-              <article className="cart-item" key={`${item.dish.id}-${index}`}>
-                <span className="cart-restaurant">{item.restaurant_name}</span>
+              <article
+                className="cart-item"
+                key={`${item.dish.id}-${index}`}
+              >
+
+                <span className="cart-restaurant">
+                  {item.restaurant_name}
+                </span>
+
                 <div className="cart-item-heading">
                   <strong>{item.dish.name}</strong>
                   <span>{formatRupees(item.dish.price)}</span>
                 </div>
+
                 <div className="cart-item-totals">
                   <span>Qty {item.quantity}</span>
-                  <strong>Subtotal {formatRupees(item.line_total)}</strong>
+
+                  <strong>
+                    Subtotal {formatRupees(item.line_total)}
+                  </strong>
                 </div>
+
               </article>
             ))
           )}
+
         </div>
 
         <div className="cart-panel-footer">
+
           <div className="cart-grand-total">
             <span>Server total</span>
             <strong>{formatRupees(cart.total)}</strong>
           </div>
+
           <p>Prices and totals are provided by Twiggy.</p>
+
         </div>
+
       </aside>
+
     </div>
   )
 }

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 700" role="img" aria-labelledby="title description">
+  <title id="title">A warm welcome at the Twiggy Genie table</title>
+  <desc id="description">A smiling chef presents a meal to two happy guests at a cozy restaurant table, surrounded by plants and freshly prepared dishes.</desc>
+  <g fill="none" stroke="#171717" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <!-- restaurant window and awning -->
+    <path d="M61 207 L696 207 L696 570 L61 570 Z" fill="#FFF5E9"/>
+    <path d="M61 207 L696 207 L696 249 L61 249 Z" fill="#EADCCB"/>
+    <path d="M61 207 L61 249 M114 207 L114 249 M167 207 L167 249 M220 207 L220 249 M273 207 L273 249 M326 207 L326 249 M379 207 L379 249 M432 207 L432 249 M485 207 L485 249 M538 207 L538 249 M591 207 L591 249 M644 207 L644 249 M696 207 L696 249" stroke-width="4"/>
+    <path d="M73 259 L73 545 M684 259 L684 545" stroke-width="4"/>
+    <path d="M98 274 L242 274 L242 401 L98 401 Z" fill="#FFFFFF"/>
+    <path d="M108 286 C139 302 160 299 175 281 M125 326 C153 306 190 310 226 292 M111 363 C146 340 188 344 229 324" stroke="#EADCCB" stroke-width="4"/>
+    <path d="M509 274 L653 274 L653 401 L509 401 Z" fill="#FFFFFF"/>
+    <path d="M526 312 C551 285 578 289 594 316 C607 338 590 367 565 367 C539 367 516 339 526 312 Z" fill="#EADCCB" stroke-width="4"/>
+    <path d="M563 290 C558 271 564 256 579 244 M565 299 C590 289 607 293 620 309" stroke="#171717" stroke-width="4"/>
+
+    <!-- hanging sign -->
+    <path d="M298 72 L462 72 L462 162 L298 162 Z" fill="#B51232"/>
+    <path d="M319 93 C342 78 361 106 382 91 C404 75 426 102 444 88" stroke="#FFF5E9" stroke-width="4"/>
+    <path d="M327 124 C346 113 361 132 379 121 C397 110 414 129 434 116" stroke="#FFF5E9" stroke-width="4"/>
+    <path d="M380 162 L380 197" stroke-width="4"/>
+
+    <!-- chef presenting plate -->
+    <path d="M337 301 C318 280 319 251 336 231 C354 210 391 209 412 228 C433 247 432 280 415 300" fill="#FFFFFF"/>
+    <path d="M330 254 C315 233 326 212 347 209 C360 188 385 187 397 205 C418 199 434 215 428 234 C415 229 402 235 394 248 C384 231 359 232 348 251 Z" fill="#FFF5E9"/>
+    <circle cx="358" cy="267" r="4" fill="#171717" stroke="none"/>
+    <circle cx="397" cy="267" r="4" fill="#171717" stroke="none"/>
+    <path d="M359 286 C370 297 387 297 398 285" stroke="#B51232" stroke-width="4"/>
+    <path d="M345 304 C319 317 307 344 304 389 L290 498 L448 498 L433 388 C429 344 416 318 400 305" fill="#FFFFFF"/>
+    <path d="M346 308 C360 321 390 321 401 307" stroke="#B51232" stroke-width="5"/>
+    <path d="M364 326 L364 489 M382 326 L382 489" stroke="#EADCCB" stroke-width="4"/>
+    <path d="M305 353 C278 364 260 385 242 407" fill="#FFF5E9"/>
+    <path d="M242 407 C228 420 224 436 235 445 C246 454 263 445 270 433" fill="#FFFFFF"/>
+    <path d="M432 353 C458 361 481 379 499 400" fill="#FFF5E9"/>
+    <path d="M499 400 C511 413 526 417 535 407 C545 396 534 382 522 376" fill="#FFFFFF"/>
+
+    <!-- presented serving platter -->
+    <ellipse cx="553" cy="402" rx="82" ry="24" fill="#FFFFFF"/>
+    <path d="M477 402 C491 431 614 440 630 402" stroke-width="5"/>
+    <path d="M505 397 C514 374 536 367 552 383 C565 369 590 376 599 395 C580 412 529 415 505 397 Z" fill="#FFF5E9"/>
+    <circle cx="543" cy="389" r="6" fill="#B51232" stroke="none"/>
+    <circle cx="572" cy="397" r="6" fill="#B51232" stroke="none"/>
+    <path d="M535 378 C527 365 520 357 508 350 M579 379 C590 365 601 359 612 356" stroke-width="4"/>
+
+    <!-- seated guest left -->
+    <path d="M113 374 C97 352 99 325 115 306 C133 286 165 286 185 305 C203 324 202 352 185 373" fill="#FFFFFF"/>
+    <path d="M107 326 C103 303 124 286 145 292 C162 279 184 292 185 310 C168 307 156 316 150 329 C139 313 121 315 107 326 Z" fill="#EADCCB"/>
+    <circle cx="128" cy="337" r="4" fill="#171717" stroke="none"/>
+    <circle cx="164" cy="337" r="4" fill="#171717" stroke="none"/>
+    <path d="M128 354 C138 366 153 367 165 355" stroke="#B51232" stroke-width="4"/>
+    <path d="M111 380 C91 396 83 424 84 458 L77 513 L220 513 L208 455 C204 415 190 394 173 380" fill="#B51232"/>
+    <path d="M108 403 C131 419 164 420 184 402" stroke="#FFF5E9" stroke-width="4"/>
+    <path d="M99 436 L181 436 M93 458 L193 458" stroke="#171717" stroke-width="3" opacity=".7"/>
+    <path d="M84 418 C62 428 50 444 45 463 M207 418 C222 427 234 440 244 452" stroke-width="5"/>
+
+    <!-- seated guest right -->
+    <path d="M576 370 C560 349 562 319 580 299 C599 278 633 280 650 301 C666 321 663 349 646 371" fill="#FFFFFF"/>
+    <path d="M571 317 C574 291 597 280 615 290 C634 278 655 292 651 313 C635 305 619 314 614 330 C603 313 587 310 571 317 Z" fill="#B51232"/>
+    <path d="M585 295 C578 282 580 271 591 265 M622 289 C629 274 640 267 652 270" stroke-width="4"/>
+    <circle cx="592" cy="339" r="4" fill="#171717" stroke="none"/>
+    <circle cx="629" cy="339" r="4" fill="#171717" stroke="none"/>
+    <path d="M591 357 C602 368 619 368 630 356" stroke="#B51232" stroke-width="4"/>
+    <path d="M579 378 C555 392 544 420 543 457 L538 513 L680 513 L673 455 C669 416 656 394 638 378" fill="#EADCCB"/>
+    <path d="M572 409 C599 424 635 424 659 408" stroke="#FFFFFF" stroke-width="4"/>
+    <path d="M552 433 C532 424 515 424 499 431 M669 426 C692 429 708 443 719 460" stroke-width="5"/>
+
+    <!-- shared table -->
+    <path d="M49 496 C211 483 537 484 714 500 L699 530 C511 521 237 521 61 533 Z" fill="#FFF5E9"/>
+    <path d="M80 533 L69 627 M678 530 L693 627" stroke-width="8"/>
+    <path d="M59 629 L132 629 M641 629 L711 629" stroke-width="8"/>
+    <path d="M299 483 C307 465 329 456 349 465 C361 450 383 454 393 470 C412 461 432 470 437 488" fill="#FFFFFF"/>
+    <path d="M310 482 C329 492 400 494 425 481" stroke="#B51232" stroke-width="4"/>
+    <ellipse cx="371" cy="473" rx="24" ry="9" fill="#EADCCB"/>
+    <path d="M348 472 C351 453 363 447 372 458 C384 446 397 455 395 472" fill="#B51232" stroke-width="4"/>
+    <circle cx="371" cy="457" r="5" fill="#FFF5E9" stroke="none"/>
+
+    <!-- leafy decor -->
+    <path d="M78 576 C71 552 79 533 99 519 M98 568 C105 546 119 533 139 527 M83 559 C65 550 56 539 54 525" stroke-width="4"/>
+    <path d="M95 537 C82 531 79 522 83 514 C94 514 100 521 95 537 Z" fill="#FFF5E9" stroke-width="3"/>
+    <path d="M113 546 C115 531 123 523 134 523 C137 535 130 543 113 546 Z" fill="#EADCCB" stroke-width="3"/>
+    <path d="M73 545 C60 542 53 534 54 524 C65 522 73 530 73 545 Z" fill="#B51232" stroke-width="3"/>
+
+    <!-- small hanging lights -->
+    <path d="M252 89 L252 146 M508 89 L508 146" stroke-width="4"/>
+    <path d="M224 147 C232 124 270 124 280 147 Z M480 147 C489 124 527 124 536 147 Z" fill="#EADCCB"/>
+    <path d="M244 154 C245 164 260 164 261 154 M500 154 C501 164 516 164 517 154" stroke="#B51232" stroke-width="4"/>
+
+    <!-- ground and sparkle -->
+    <path d="M47 654 C194 641 317 662 455 650 C561 640 656 656 717 644" stroke-width="4" opacity=".22"/>
+    <path d="M681 111 L691 91 L701 111 L720 121 L701 130 L691 149 L681 130 L662 121 Z" fill="#B51232" stroke-width="4"/>
+    <path d="M75 300 L82 286 L89 300 L103 307 L89 314 L82 328 L75 314 L61 307 Z" fill="#B51232" stroke-width="3"/>
+  </g>
+</svg>

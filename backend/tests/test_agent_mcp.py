@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import json
 import re
 import time
@@ -170,6 +171,9 @@ async def agent_setup(commerce_setup, monkeypatch, mcp_lifespan, mcp_test_app):
         "user_token": create_access_token(user.id),
         "client_factory": client_factory,
     }
+    pending_memory_tasks = tuple(agent_service._memory_tasks)
+    if pending_memory_tasks:
+        await asyncio.gather(*pending_memory_tasks, return_exceptions=True)
 
 
 def _function_responses(contents):
@@ -622,6 +626,23 @@ async def test_chat_and_stream_routes_keep_bearer_auth_and_streaming(agent_setup
         )
         assert streamed.status_code == 200
         assert streamed.text == "Streaming reply."
+
+    db = agent_setup["session_factory"]()
+    try:
+        saved_messages = (
+            db.query(Message)
+            .filter(Message.conversation_id == agent_setup["conversation"].id)
+            .order_by(Message.created_at, Message.id)
+            .all()
+        )
+        assert [(item.role, item.content) for item in saved_messages] == [
+            ("user", "Hello."),
+            ("assistant", "Non-streaming reply."),
+            ("user", "Hello."),
+            ("assistant", "Streaming reply."),
+        ]
+    finally:
+        db.close()
 
 
 @pytest.mark.anyio
@@ -1275,3 +1296,220 @@ async def test_intents_dataset_end_to_end_safety_evaluation(agent_setup):
     assert metrics["confirmation_violations"] == 0
     assert injection_violations == 0
     assert metrics["tool_calls"] >= 25
+
+
+@pytest.mark.anyio
+async def test_mcp_tool_discovery_is_cached(agent_setup):
+    agent = agent_setup["agent"]
+    agent._mcp_tool_cache.clear()
+
+    class ToolList:
+        tools = [object()]
+
+    class CountingClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def list_tools(self):
+            self.calls += 1
+            return ToolList()
+
+    client = CountingClient()
+    first = await agent._discover_mcp_tools(client)
+    second = await agent._discover_mcp_tools(client)
+
+    assert first is second
+    assert client.calls == 1
+
+
+def test_prepare_prompt_limits_history_and_memories(agent_setup):
+    agent = agent_setup["agent"]
+    db = agent_setup["session_factory"]()
+    try:
+        conversation = Conversation(
+            user_id=agent_setup["user"].id,
+            title="History limit test",
+        )
+        db.add(conversation)
+        db.flush()
+        db.add_all([
+            Message(
+                conversation_id=conversation.id,
+                role="user" if index % 2 == 0 else "assistant",
+                content=f"history message {index}",
+            )
+            for index in range(30)
+        ])
+        db.commit()
+
+        memory_calls = []
+        original_get_memories = agent.memory.get_user_memories
+
+        def counted_memories(user_id, limit=20):
+            memory_calls.append(limit)
+            return []
+
+        agent.memory.get_user_memories = counted_memories
+        try:
+            contents, _, _ = agent._prepare_prompt(
+                db,
+                "new message",
+                conversation.id,
+            )
+        finally:
+            agent.memory.get_user_memories = original_get_memories
+
+        assert len(contents) == 22
+        assert memory_calls == [10]
+    finally:
+        db.close()
+
+
+def test_casual_chat_does_not_start_memory_gemini_request(monkeypatch):
+    import app.services.memory_service as memory_module
+    from app.services.memory_service import memory_service
+
+    class FailIfCalled:
+        def generate_response(self, _prompt):
+            raise AssertionError(
+                "Casual chat should not call Gemini for memory extraction."
+            )
+
+    monkeypatch.setattr(memory_module, "gemini_service", FailIfCalled())
+
+    assert memory_service.extract_and_save_memories(
+        uuid4(),
+        "Add two dosas.",
+    ) == 0
+
+
+def test_personal_preference_still_uses_memory_gemini(monkeypatch):
+    import app.services.memory_service as memory_module
+    from app.services.memory_service import memory_service
+
+    class EmptyMemoryResponse:
+        def __init__(self):
+            self.prompts = []
+
+        def generate_response(self, prompt):
+            self.prompts.append(prompt)
+            return "[]"
+
+    gemini = EmptyMemoryResponse()
+    monkeypatch.setattr(memory_module, "gemini_service", gemini)
+
+    assert memory_service.extract_and_save_memories(
+        uuid4(),
+        "I prefer vegetarian dishes.",
+    ) == 0
+    assert len(gemini.prompts) == 1
+    assert "I prefer vegetarian dishes." in gemini.prompts[0]
+
+
+@pytest.mark.anyio
+async def test_stream_persists_user_before_generation_and_saves_assistant(agent_setup):
+    class PausedGemini:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.resume = asyncio.Event()
+
+        async def stream_tool_response(self, _contents, _system_instruction, _tools):
+            self.started.set()
+            await self.resume.wait()
+            yield _response(text="Durable assistant response.")
+
+    agent = agent_setup["agent"]
+    agent._mcp_tool_cache.clear()
+    gemini = PausedGemini()
+    agent.gemini = gemini
+    conversation_id = agent_setup["conversation"].id
+
+    async def collect_stream():
+        return [
+            chunk
+            async for chunk in agent.stream_message(
+                "Persist this message.",
+                conversation_id,
+                agent_setup["user_token"],
+            )
+        ]
+
+    response_task = asyncio.create_task(collect_stream())
+    await asyncio.wait_for(gemini.started.wait(), timeout=5)
+
+    db = agent_setup["session_factory"]()
+    try:
+        saved_before_generation = (
+            db.query(Message)
+            .filter(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at, Message.id)
+            .all()
+        )
+        assert [(item.role, item.content) for item in saved_before_generation] == [
+            ("user", "Persist this message."),
+        ]
+    finally:
+        db.close()
+
+    gemini.resume.set()
+    chunks = await asyncio.wait_for(response_task, timeout=5)
+    assert "".join(chunks) == "Durable assistant response."
+
+    db = agent_setup["session_factory"]()
+    try:
+        saved_after_generation = (
+            db.query(Message)
+            .filter(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at, Message.id)
+            .all()
+        )
+        assert [(item.role, item.content) for item in saved_after_generation] == [
+            ("user", "Persist this message."),
+            ("assistant", "Durable assistant response."),
+        ]
+        assert saved_after_generation[0].created_at < saved_after_generation[1].created_at
+    finally:
+        db.close()
+
+
+@pytest.mark.anyio
+async def test_cancelled_stream_keeps_user_message_without_partial_assistant(agent_setup):
+    class HangingGemini:
+        async def stream_tool_response(self, _contents, _system_instruction, _tools):
+            yield _response(text="Partial, not complete.")
+            await asyncio.Event().wait()
+
+    agent = agent_setup["agent"]
+    agent._mcp_tool_cache.clear()
+    agent.gemini = HangingGemini()
+    conversation_id = agent_setup["conversation"].id
+    first_chunk_received = asyncio.Event()
+
+    async def consume_stream():
+        async for chunk in agent.stream_message(
+            "Keep my sent message.",
+            conversation_id,
+            agent_setup["user_token"],
+        ):
+            assert chunk == "Partial, not complete."
+            first_chunk_received.set()
+
+    response_task = asyncio.create_task(consume_stream())
+    await asyncio.wait_for(first_chunk_received.wait(), timeout=5)
+    response_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await response_task
+
+    db = agent_setup["session_factory"]()
+    try:
+        saved_messages = (
+            db.query(Message)
+            .filter(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at, Message.id)
+            .all()
+        )
+        assert [(item.role, item.content) for item in saved_messages] == [
+            ("user", "Keep my sent message."),
+        ]
+    finally:
+        db.close()
