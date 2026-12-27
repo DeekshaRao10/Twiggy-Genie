@@ -32,8 +32,13 @@ This document describes how to deploy Twiggy Genie with:
 
 ## 2. FastAPI Backend Hosting
 
-Deploy using either `backend/Dockerfile` (build context at repository root) or a Python service rooted at `backend/`:
+Deploy using `render.yaml` / `backend/Dockerfile` (with **repository root `.`** as the Docker build context) or a Python service rooted at `backend/`:
 
+- **Render Docker settings (required so `/data` and `alembic.ini` are in build context):**
+  - **Root Directory:** leave blank (`.` — repository root). *Do not set Root Directory to `backend`, or Docker will fail with `failed to calculate checksum: "/data": not found`.*
+  - **Docker Build Context Directory:** `.`
+  - **Dockerfile Path:** `backend/Dockerfile`
+  - Or deploy directly via the included `render.yaml` Blueprint.
 - **Build command (non-Docker):** `pip install -r backend/requirements.txt`
 - **Start command (from `backend/`):**
   ```bash
