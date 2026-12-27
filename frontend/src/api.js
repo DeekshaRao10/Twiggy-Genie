@@ -61,8 +61,6 @@ export const api = {
     }),
 
   // BRANCH CONVERSATION
-  // Used by Edit and Regenerate.
-  // Creates a new conversation from the selected message history.
   branchConversation: (conversationId, throughMessageId, title) =>
     request(`/conversations/${conversationId}/branch`, {
       method: 'POST',
@@ -85,24 +83,35 @@ export const api = {
       }),
     }),
 
-  // STREAMING CHAT
-  streamChat: async (conversationId, message, onChunk) => {
+  // STREAMING CHAT WITH FILE ATTACHMENTS
+  streamChat: async (
+    conversationId,
+    message,
+    onChunk,
+    files = []
+  ) => {
     const token = sessionStorage.getItem('twiggy_token')
+
+    const formData = new FormData()
+
+    formData.append('conversation_id', conversationId)
+    formData.append('message', message)
+
+    files.forEach((file) => {
+      formData.append('files', file)
+    })
 
     const response = await fetch(`${API_BASE}/agent/chat/stream`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({
-        conversation_id: conversationId,
-        message,
-      }),
+      body: formData,
     })
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
+
       throw new Error(
         error.detail || 'Unable to generate response.'
       )
@@ -125,9 +134,7 @@ export const api = {
 
         if (done) break
 
-        const chunk = decoder.decode(value, {
-          stream: true,
-        })
+        const chunk = decoder.decode(value, { stream: true })
 
         if (chunk) {
           completeResponse += chunk
@@ -143,7 +150,6 @@ export const api = {
       }
 
       return completeResponse
-
     } finally {
       reader.releaseLock()
     }

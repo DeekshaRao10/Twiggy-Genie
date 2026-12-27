@@ -1,11 +1,13 @@
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Plus, MessageSquare, Search, Settings, Menu,
-  Paperclip, Sparkles, Leaf, User,
+  Sparkles, Leaf, User,
   PanelLeftClose, ArrowUp, LogOut,
   LoaderCircle, Trash2, ShoppingBasket,
-  RefreshCw, X, Copy, Pencil, Check
+  RefreshCw, X, Copy, Pencil, Check,
+  Mic, MicOff, Volume2, VolumeX
 } from 'lucide-react'
 
 import Auth from './Auth'
@@ -26,6 +28,7 @@ const TOOL_ACTIVITY_LABELS = new Map([
 
 function renderAssistantText(text) {
   const activityMessages = [...TOOL_ACTIVITY_LABELS.keys()]
+
   const activityPattern = new RegExp(
     `(${activityMessages.map(value =>
       value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -141,6 +144,11 @@ function App() {
   const [editDraft, setEditDraft] = useState('')
   const [messageNotice, setMessageNotice] = useState('')
 
+  // Voice input
+  const [isListening, setIsListening] = useState(false)
+  const [voiceError, setVoiceError] = useState('')
+  const [speakingMessageId, setSpeakingMessageId] = useState(null)
+
   const conversationIdRef = useRef(null)
   const selectionSequenceRef = useRef(0)
   const historySequenceRef = useRef(0)
@@ -158,6 +166,15 @@ function App() {
   const cartRequestRef = useRef(0)
   const messageSequenceRef = useRef(0)
   const streamingRenderFrameRef = useRef(null)
+
+  // Voice recognition references
+  const recognitionRef = useRef(null)
+  const voiceActiveRef = useRef(false)
+  const voiceBaseDraftRef = useRef('')
+  const voiceDraftKeyRef = useRef('')
+  const voiceFinalTranscriptRef = useRef('')
+  const voiceSessionSequenceRef = useRef(0)
+  const speechUtteranceRef = useRef(null)
 
   const messages = useMemo(
     () => conversationId
@@ -185,9 +202,339 @@ function App() {
     setMessage(value)
   }
 
+  // Update the draft that started recording.
+  function updateVoiceDraft(value) {
+    const draftKey = voiceDraftKeyRef.current
+
+    if (!draftKey) return
+
+    draftsRef.current[draftKey] = value
+
+    if (currentDraftKey() === draftKey) {
+      setMessage(value)
+    }
+  }
+
+  // Stop any speech currently being played by the page.
+  function stopSpeechPlayback() {
+    const utterance = speechUtteranceRef.current
+    speechUtteranceRef.current = null
+
+    if (typeof window.speechSynthesis?.cancel === 'function') {
+      window.speechSynthesis.cancel()
+    }
+
+    if (utterance) {
+      setSpeakingMessageId(null)
+    }
+  }
+
+  // Read an assistant response aloud, or stop it if it is already speaking.
+  function toggleSpeechPlayback(item) {
+    if (speechUtteranceRef.current?.messageId === item.id) {
+      stopSpeechPlayback()
+      return
+    }
+
+    const synthesis = window.speechSynthesis
+    const SpeechSynthesisUtterance = window.SpeechSynthesisUtterance
+
+    if (
+      !synthesis ||
+      typeof synthesis.speak !== 'function' ||
+      typeof SpeechSynthesisUtterance !== 'function'
+    ) {
+      setVoiceError('Speech output is not supported in this browser.')
+      return
+    }
+
+    stopVoiceInput()
+    stopSpeechPlayback()
+    setVoiceError('')
+
+    const utterance = new SpeechSynthesisUtterance(item.text)
+    const preferredLanguage = navigator.language?.toLowerCase()
+    let availableVoices = []
+
+    if (typeof synthesis.getVoices === 'function') {
+      try {
+        availableVoices = synthesis.getVoices()
+      } catch {
+        availableVoices = []
+      }
+    }
+    const voice = availableVoices.find(
+      candidate => candidate.lang?.toLowerCase() === preferredLanguage
+    ) || availableVoices.find(
+      candidate => candidate.lang?.toLowerCase() === 'en-in'
+    ) || availableVoices.find(
+      candidate => candidate.lang?.toLowerCase().startsWith('en-')
+    )
+
+    utterance.lang = navigator.language || 'en-IN'
+
+    if (voice) {
+      utterance.voice = voice
+    }
+
+    const activeUtterance = {
+      messageId: item.id,
+      utterance,
+    }
+    speechUtteranceRef.current = activeUtterance
+    setSpeakingMessageId(item.id)
+
+    utterance.onend = () => {
+      if (speechUtteranceRef.current !== activeUtterance) return
+
+      speechUtteranceRef.current = null
+      setSpeakingMessageId(null)
+    }
+
+    utterance.onerror = () => {
+      if (speechUtteranceRef.current !== activeUtterance) return
+
+      speechUtteranceRef.current = null
+      setSpeakingMessageId(null)
+      setVoiceError(
+        'Unable to play this response aloud. Check your browser voice and audio settings.'
+      )
+    }
+
+    try {
+      synthesis.speak(utterance)
+    } catch {
+      if (speechUtteranceRef.current === activeUtterance) {
+        speechUtteranceRef.current = null
+        setSpeakingMessageId(null)
+        setVoiceError(
+          'Unable to play this response aloud. Check your browser voice and audio settings.'
+        )
+      }
+    }
+  }
+
+  // Stop voice input.
+  function stopVoiceInput({ discardTranscript = false } = {}) {
+    const recognition = recognitionRef.current
+
+    if (discardTranscript) {
+      voiceSessionSequenceRef.current += 1
+      voiceActiveRef.current = false
+      recognitionRef.current = null
+      voiceDraftKeyRef.current = ''
+      voiceBaseDraftRef.current = ''
+      voiceFinalTranscriptRef.current = ''
+      setIsListening(false)
+    }
+
+    if (recognition) {
+      try {
+        recognition.stop()
+      } catch {
+        // Recognition may already have stopped.
+      }
+    }
+  }
+
+  // Start voice input.
+  function startVoiceInput() {
+    const SpeechRecognition =
+      window.SpeechRecognition ||
+      window.webkitSpeechRecognition
+
+    if (!SpeechRecognition) {
+      setVoiceError(
+        'Voice input is not supported in this browser. Please try Chrome or Edge.'
+      )
+      return
+    }
+
+    if (
+      requestInFlightRef.current !== null ||
+      historyLoading ||
+      editingMessageId
+    ) {
+      return
+    }
+
+    if (voiceActiveRef.current || recognitionRef.current) return
+
+    stopSpeechPlayback()
+    setVoiceError('')
+    setMessageNotice('')
+
+    let recognition
+
+    try {
+      recognition = new SpeechRecognition()
+    } catch {
+      setVoiceError('Unable to initialize voice input. Please try again.')
+      return
+    }
+
+    const voiceSessionId = ++voiceSessionSequenceRef.current
+
+    recognition.lang = 'en-IN'
+    recognition.continuous = true
+    recognition.interimResults = true
+    recognition.maxAlternatives = 1
+
+    voiceDraftKeyRef.current = currentDraftKey()
+    voiceBaseDraftRef.current = message.trim()
+    voiceFinalTranscriptRef.current = ''
+
+    recognition.onstart = () => {
+      if (
+        voiceSessionSequenceRef.current !== voiceSessionId ||
+        recognitionRef.current !== recognition
+      ) {
+        return
+      }
+
+      voiceActiveRef.current = true
+      setIsListening(true)
+      setVoiceError('')
+    }
+
+    recognition.onresult = event => {
+      if (
+        voiceSessionSequenceRef.current !== voiceSessionId ||
+        recognitionRef.current !== recognition
+      ) {
+        return
+      }
+
+      let finalTranscript = ''
+      let interimTranscript = ''
+
+      // Only process results from this event onwards.
+      // This prevents previously finalized words from being duplicated.
+      for (
+        let i = event.resultIndex;
+        i < event.results.length;
+        i++
+      ) {
+        const transcript = event.results[i][0].transcript
+
+        if (event.results[i].isFinal) {
+          finalTranscript += `${transcript} `
+        } else {
+          interimTranscript += transcript
+        }
+      }
+
+      voiceFinalTranscriptRef.current += finalTranscript
+
+      const combinedText = [
+        voiceBaseDraftRef.current,
+        voiceFinalTranscriptRef.current.trim(),
+        interimTranscript.trim(),
+      ]
+        .filter(Boolean)
+        .join(' ')
+
+      updateVoiceDraft(combinedText)
+    }
+
+    recognition.onerror = event => {
+      if (voiceSessionSequenceRef.current !== voiceSessionId) return
+
+      if (
+        event.error === 'not-allowed' ||
+        event.error === 'service-not-allowed'
+      ) {
+        setVoiceError(
+          'Microphone permission was denied. Please allow microphone access in your browser settings.'
+        )
+      } else if (event.error === 'audio-capture') {
+        setVoiceError(
+          'No microphone was detected. Please check your microphone connection.'
+        )
+      } else if (event.error === 'network') {
+        setVoiceError(
+          'Voice recognition needs a network connection. Please try again.'
+        )
+      } else if (
+        event.error !== 'aborted' &&
+        event.error !== 'no-speech'
+      ) {
+        setVoiceError(`Voice input error: ${event.error}`)
+      }
+    }
+
+    recognition.onend = () => {
+      if (
+        voiceSessionSequenceRef.current !== voiceSessionId ||
+        recognitionRef.current !== recognition
+      ) {
+        return
+      }
+
+      voiceActiveRef.current = false
+      setIsListening(false)
+
+      const finalText = [
+        voiceBaseDraftRef.current,
+        voiceFinalTranscriptRef.current.trim(),
+      ]
+        .filter(Boolean)
+        .join(' ')
+
+      updateVoiceDraft(finalText)
+
+      recognitionRef.current = null
+      voiceDraftKeyRef.current = ''
+    }
+
+    recognitionRef.current = recognition
+
+    try {
+      recognition.start()
+    } catch {
+      if (voiceSessionSequenceRef.current === voiceSessionId) {
+        setVoiceError('Unable to start voice input. Please try again.')
+        recognitionRef.current = null
+        voiceActiveRef.current = false
+        setIsListening(false)
+      }
+    }
+  }
+
+  // Toggle voice input.
+  function toggleVoiceInput() {
+    if (voiceActiveRef.current) {
+      stopVoiceInput()
+    } else {
+      startVoiceInput()
+    }
+  }
+
+  // Clean up voice recognition when the app unmounts.
+  useEffect(() => {
+    return () => {
+      voiceSessionSequenceRef.current += 1
+
+      const recognition = recognitionRef.current
+      recognitionRef.current = null
+
+      if (recognition) {
+        try {
+          recognition.abort()
+        } catch {
+          // Recognition may already have stopped.
+        }
+      }
+
+      speechUtteranceRef.current = null
+      window.speechSynthesis?.cancel()
+    }
+  }, [])
+
   const refreshConversationMessages = useCallback(async id => {
     const sessionSequence = sessionSequenceRef.current
-    const requestId = (historySequenceByConversationRef.current.get(id) || 0) + 1
+    const requestId =
+      (historySequenceByConversationRef.current.get(id) || 0) + 1
 
     historySequenceByConversationRef.current.set(id, requestId)
 
@@ -220,7 +567,7 @@ function App() {
     }
   }, [])
 
-  // COPY MESSAGE
+  // Copy message.
   async function copyMessage(text) {
     try {
       if (navigator.clipboard?.writeText) {
@@ -252,7 +599,7 @@ function App() {
     }, 2000)
   }
 
-  // START EDITING A USER MESSAGE
+  // Start editing a user message.
   function startEditingMessage(item) {
     if (
       item.sender !== 'user' ||
@@ -263,6 +610,9 @@ function App() {
       return
     }
 
+    stopVoiceInput()
+    stopSpeechPlayback()
+
     setEditingMessageId(item.id)
     setEditDraft(item.text)
     setMessageNotice('')
@@ -272,7 +622,7 @@ function App() {
     }, 0)
   }
 
-  // RESTORE LOGIN
+  // Restore login.
   useEffect(() => {
     async function restoreSession() {
       const token = sessionStorage.getItem('twiggy_token')
@@ -292,7 +642,7 @@ function App() {
     restoreSession()
   }, [])
 
-  // LOAD CONVERSATIONS
+  // Load conversations.
   const loadConversations = useCallback(async () => {
     if (!user?.id) return
 
@@ -338,7 +688,7 @@ function App() {
     }
   }, [user])
 
-  // LOAD CART
+  // Load cart.
   const loadCart = useCallback(async () => {
     if (!user) return
 
@@ -375,7 +725,7 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [user, loadConversations, loadCart])
 
-  // AUTOMATIC SCROLL
+  // Automatic scroll.
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
       behavior: 'smooth',
@@ -383,8 +733,11 @@ function App() {
     })
   }, [messages, loading])
 
-  // LOAD OLD MESSAGES
+  // Load old messages.
   const selectConversation = useCallback(async conversation => {
+    stopVoiceInput()
+    stopSpeechPlayback()
+
     const selectionSequence = ++selectionSequenceRef.current
     const historySequence = ++historySequenceRef.current
     const sessionSequence = sessionSequenceRef.current
@@ -399,12 +752,15 @@ function App() {
     }
 
     setConversationId(conversation.id)
-    setMessage(draftsRef.current[`conversation:${conversation.id}`] || '')
+    setMessage(
+      draftsRef.current[`conversation:${conversation.id}`] || ''
+    )
     setError(conversationErrors[conversation.id] || '')
     setHistoryLoading(true)
 
     setEditingMessageId(null)
     setEditDraft('')
+    setVoiceError('')
 
     try {
       await refreshConversationMessages(conversation.id)
@@ -434,9 +790,13 @@ function App() {
     selectConversationRef.current = selectConversation
   }, [selectConversation])
 
-  // NEW CHAT
+  // New chat.
   function startNewChat() {
-    const wasConversationSelected = conversationIdRef.current !== null
+    stopVoiceInput()
+    stopSpeechPlayback()
+
+    const wasConversationSelected =
+      conversationIdRef.current !== null
 
     selectionSequenceRef.current += 1
     historySequenceRef.current += 1
@@ -444,6 +804,7 @@ function App() {
 
     setEditingMessageId(null)
     setEditDraft('')
+    setVoiceError('')
 
     if (user?.id) {
       sessionStorage.removeItem(selectedConversationKey(user.id))
@@ -456,21 +817,23 @@ function App() {
         !(draftsRef.current[currentDraftKeyRef.current] || '').trim()
       )
     ) {
-      currentDraftKeyRef.current = `new:${++draftSequenceRef.current}`
+      currentDraftKeyRef.current =
+        `new:${++draftSequenceRef.current}`
+
       setCurrentDraftKeyState(currentDraftKeyRef.current)
     }
 
     setConversationId(null)
-    setMessage(draftsRef.current[currentDraftKeyRef.current] || '')
+    setMessage(
+      draftsRef.current[currentDraftKeyRef.current] || ''
+    )
     setError('')
     setHistoryLoading(false)
 
     textareaRef.current?.focus()
   }
 
-  // SEND MESSAGE
-  // allowDuringHistoryLoad is used when submitting immediately after creating
-  // a branch, because React state updates are asynchronous.
+  // Send message.
   async function submitMessage(value, options = {}) {
     const text = value.trim()
 
@@ -482,6 +845,9 @@ function App() {
     ) {
       return
     }
+
+    stopVoiceInput({ discardTranscript: true })
+    stopSpeechPlayback()
 
     const consumesComposerDraft = options.consumeDraft === false
       ? false
@@ -525,7 +891,7 @@ function App() {
     let completeResponse = ''
 
     try {
-      // CREATE CONVERSATION IF NEW
+      // Create conversation if new.
       if (!activeId) {
         const conversation = await api.createConversation(
           user.id,
@@ -553,7 +919,8 @@ function App() {
             : previous
         )
 
-        const pendingDraft = draftsRef.current[submittedDraftKey] || ''
+        const pendingDraft =
+          draftsRef.current[submittedDraftKey] || ''
 
         delete draftsRef.current[submittedDraftKey]
 
@@ -575,7 +942,7 @@ function App() {
         }
       }
 
-      // DISPLAY USER MESSAGE
+      // Display user message.
       if (sessionSequenceRef.current === sessionSequence) {
         setMessagesByConversation(previous => ({
           ...previous,
@@ -598,7 +965,7 @@ function App() {
         optimisticMessagesAdded = true
       }
 
-      // STREAM RESPONSE FROM TWIGGY
+      // Stream response from Twiggy.
       await api.streamChat(
         activeId,
         text,
@@ -607,31 +974,38 @@ function App() {
 
           if (sessionSequenceRef.current === sessionSequence) {
             if (streamingRenderFrameRef.current === null) {
-              streamingRenderFrameRef.current = window.requestAnimationFrame(() => {
-                streamingRenderFrameRef.current = null
+              streamingRenderFrameRef.current =
+                window.requestAnimationFrame(() => {
+                  streamingRenderFrameRef.current = null
 
-                if (sessionSequenceRef.current !== sessionSequence) return
+                  if (
+                    sessionSequenceRef.current !== sessionSequence
+                  ) {
+                    return
+                  }
 
-                setMessagesByConversation(previous => ({
-                  ...previous,
-                  [activeId]: (previous[activeId] || []).map(item =>
-                    item.id === temporaryAssistantId
-                      ? {
-                          ...item,
-                          text: completeResponse,
-                          streaming: true,
-                        }
-                      : item
-                  ),
-                }))
-              })
+                  setMessagesByConversation(previous => ({
+                    ...previous,
+                    [activeId]: (previous[activeId] || []).map(item =>
+                      item.id === temporaryAssistantId
+                        ? {
+                            ...item,
+                            text: completeResponse,
+                            streaming: true,
+                          }
+                        : item
+                    ),
+                  }))
+                })
             }
           }
         }
       )
 
       if (streamingRenderFrameRef.current !== null) {
-        window.cancelAnimationFrame(streamingRenderFrameRef.current)
+        window.cancelAnimationFrame(
+          streamingRenderFrameRef.current
+        )
         streamingRenderFrameRef.current = null
       }
 
@@ -641,7 +1015,7 @@ function App() {
         )
       }
 
-      // FINISH STREAMING
+      // Finish streaming.
       if (sessionSequenceRef.current === sessionSequence) {
         setMessagesByConversation(previous => {
           const current = previous[activeId] || []
@@ -695,7 +1069,7 @@ function App() {
         })
       }
 
-      // REFRESH SAVED MESSAGES
+      // Refresh saved messages.
       if (sessionSequenceRef.current === sessionSequence) {
         try {
           await refreshConversationMessages(activeId)
@@ -723,7 +1097,9 @@ function App() {
 
     } catch (err) {
       if (streamingRenderFrameRef.current !== null) {
-        window.cancelAnimationFrame(streamingRenderFrameRef.current)
+        window.cancelAnimationFrame(
+          streamingRenderFrameRef.current
+        )
         streamingRenderFrameRef.current = null
       }
 
@@ -813,7 +1189,7 @@ function App() {
     }
   }
 
-  // CREATE A BRANCH AND SEND AN EDITED OR REGENERATED MESSAGE
+  // Create a branch and send an edited or regenerated message.
   async function branchAndSend(throughMessageId, text) {
     const cleanText = text.trim()
 
@@ -824,6 +1200,8 @@ function App() {
     ) {
       return
     }
+
+    stopVoiceInput()
 
     const sourceId = conversationIdRef.current
 
@@ -857,7 +1235,6 @@ function App() {
 
       const normalized = normalizeMessages(branchMessages)
 
-      // Switch to the new branch.
       conversationIdRef.current = branch.id
 
       selectionSequenceRef.current += 1
@@ -891,9 +1268,6 @@ function App() {
 
       void loadConversations()
 
-      // Submit to the branch using the existing streaming implementation.
-      // The bypass is needed because React may still have the previous
-      // historyLoading value in this render.
       await submitMessage(cleanText, {
         allowDuringHistoryLoad: true,
         consumeDraft: false,
@@ -902,12 +1276,14 @@ function App() {
     } catch (err) {
       if (sessionSequenceRef.current === sessionSequence) {
         setHistoryLoading(false)
-        setError(err.message || 'Unable to create the edited conversation.')
+        setError(
+          err.message || 'Unable to create the edited conversation.'
+        )
       }
     }
   }
 
-  // SAVE EDITED MESSAGE
+  // Save edited message.
   async function saveEditedMessage() {
     const index = messages.findIndex(
       item => item.id === editingMessageId
@@ -917,7 +1293,6 @@ function App() {
 
     if (requestInFlightRef.current !== null) return
 
-    // Copy only the history before the edited message.
     const previousMessage = messages[index - 1]
 
     const throughMessageId = previousMessage
@@ -930,7 +1305,7 @@ function App() {
     )
   }
 
-  // REGENERATE ASSISTANT RESPONSE
+  // Regenerate assistant response.
   async function regenerateMessage(index) {
     const assistantMessage = messages[index]
 
@@ -943,7 +1318,6 @@ function App() {
       return
     }
 
-    // Find the user message that generated this response.
     let previousUserMessage = null
 
     for (let i = index - 1; i >= 0; i--) {
@@ -955,20 +1329,19 @@ function App() {
 
     if (!previousUserMessage) return
 
-    // Branch through the user message, excluding the old response.
     await branchAndSend(
       previousUserMessage.id,
       previousUserMessage.text
     )
   }
 
-  // SEND MESSAGE WITH STREAMING
+  // Send message with streaming.
   function sendMessage(e) {
     e.preventDefault()
     return submitMessage(message)
   }
 
-  // DELETE CONVERSATION
+  // Delete conversation.
   async function deleteConversation(e, id) {
     e.stopPropagation()
 
@@ -984,14 +1357,16 @@ function App() {
       if (conversationIdRef.current === id) {
         startNewChat()
       }
-
     } catch (err) {
       setError(err.message)
     }
   }
 
-  // LOGOUT
+  // Logout.
   function logout() {
+    stopVoiceInput({ discardTranscript: true })
+    stopSpeechPlayback()
+
     sessionSequenceRef.current += 1
     conversationsRequestRef.current += 1
     historySequenceRef.current += 1
@@ -1005,7 +1380,9 @@ function App() {
     cartRequestRef.current += 1
 
     if (streamingRenderFrameRef.current !== null) {
-      window.cancelAnimationFrame(streamingRenderFrameRef.current)
+      window.cancelAnimationFrame(
+        streamingRenderFrameRef.current
+      )
       streamingRenderFrameRef.current = null
     }
 
@@ -1025,7 +1402,8 @@ function App() {
 
     draftsRef.current = {}
 
-    currentDraftKeyRef.current = `new:${++draftSequenceRef.current}`
+    currentDraftKeyRef.current =
+      `new:${++draftSequenceRef.current}`
 
     setCurrentDraftKeyState(currentDraftKeyRef.current)
     setMessage('')
@@ -1034,13 +1412,15 @@ function App() {
     setEditingMessageId(null)
     setEditDraft('')
     setMessageNotice('')
+    setVoiceError('')
+    setIsListening(false)
 
     setCart({ items: [], total: 0 })
     setCartError('')
     setCartOpen(false)
   }
 
-  // SUGGESTIONS
+  // Suggestions.
   const suggestions = [
     {
       icon: Search,
@@ -1073,12 +1453,12 @@ function App() {
     0
   )
 
-  // LOADING SCREEN
+  // Loading screen.
   if (checking) {
     return <div className="auth-screen">Preparing Twiggy...</div>
   }
 
-  // LOGIN SCREEN
+  // Login screen.
   if (!user) {
     return <Auth onAuthenticated={setUser} />
   }
@@ -1522,6 +1902,34 @@ function App() {
                             <Copy size={14} />
                           </button>
 
+                          {item.sender === 'assistant' &&
+                            item.text.trim() && (
+                              <button
+                                type="button"
+                                className={`message-action-button speaker-button ${
+                                  speakingMessageId === item.id
+                                    ? 'speaker-button-active'
+                                    : ''
+                                }`}
+                                title={
+                                  speakingMessageId === item.id
+                                    ? 'Stop reading response'
+                                    : 'Read response aloud'
+                                }
+                                aria-label={
+                                  speakingMessageId === item.id
+                                    ? 'Stop reading response'
+                                    : 'Read response aloud'
+                                }
+                                aria-pressed={speakingMessageId === item.id}
+                                onClick={() => toggleSpeechPlayback(item)}
+                              >
+                                {speakingMessageId === item.id
+                                  ? <VolumeX size={14} />
+                                  : <Volume2 size={14} />}
+                              </button>
+                            )}
+
                           {item.sender === 'user' && (
                             <button
                               type="button"
@@ -1531,7 +1939,7 @@ function App() {
                               disabled={
                                 loading ||
                                 historyLoading ||
-                                requestInFlightRef.current !== null
+                                activeRequest !== null
                               }
                               onClick={() => startEditingMessage(item)}
                             >
@@ -1549,7 +1957,7 @@ function App() {
                                 disabled={
                                   loading ||
                                   historyLoading ||
-                                  requestInFlightRef.current !== null
+                                  activeRequest !== null
                                 }
                                 onClick={() => regenerateMessage(index)}
                               >
@@ -1717,13 +2125,27 @@ function App() {
 
                 <div className="composer-tools">
 
+                  {/* VOICE INPUT BUTTON */}
                   <button
                     type="button"
-                    className="composer-tool"
-                    title="Attachments"
-                    disabled
+                    className={`voice-button ${
+                      isListening ? 'voice-button-listening' : ''
+                    }`}
+                    onClick={toggleVoiceInput}
+                    disabled={
+                      activeRequest !== null ||
+                      historyLoading ||
+                      Boolean(editingMessageId)
+                    }
+                    title={isListening ? 'Stop recording' : 'Speak to Twiggy'}
+                    aria-label={
+                      isListening ? 'Stop voice input' : 'Start voice input'
+                    }
+                    aria-pressed={isListening}
                   >
-                    <Paperclip size={18} />
+                    {isListening
+                      ? <MicOff size={18} />
+                      : <Mic size={18} />}
                   </button>
 
                   <span className="composer-hint">
@@ -1748,6 +2170,27 @@ function App() {
               </div>
 
             </form>
+
+            {/* VOICE STATUS */}
+            {isListening && (
+              <p className="voice-status" role="status">
+                <span className="voice-pulse"></span>
+                Listening... Speak to Twiggy.
+                <button
+                  type="button"
+                  className="voice-stop-button"
+                  onClick={() => stopVoiceInput()}
+                >
+                  Stop
+                </button>
+              </p>
+            )}
+
+            {voiceError && (
+              <p className="voice-error" role="alert">
+                {voiceError}
+              </p>
+            )}
 
             <p className="disclaimer">
               Twiggy can make mistakes. Always check important information.

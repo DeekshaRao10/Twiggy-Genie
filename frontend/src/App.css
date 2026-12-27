@@ -737,23 +737,6 @@ button {
   gap: 10px;
 }
 
-.composer-tool {
-  width: 33px;
-  height: 33px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-muted);
-}
-
-.composer-tool:hover {
-  background: var(--bg-hover);
-  color: var(--text-main);
-}
-
 .composer-hint {
   color: var(--text-soft);
   font-size: 10px;
@@ -1341,6 +1324,12 @@ button {
   color: var(--text-primary, #222);
 }
 
+.speaker-button-active {
+  background: rgba(181, 18, 50, 0.1);
+  border-color: #b51232;
+  color: #b51232;
+}
+
 .message-action-button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -1497,4 +1486,90 @@ button {
 .edit-save-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+/* VOICE INPUT */
+
+.voice-button {
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border-color, #dce5df);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-color, #35483b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.voice-button:hover {
+  background: rgba(90, 160, 110, 0.12);
+  border-color: #69a77a;
+}
+
+.voice-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voice-button-listening {
+  background: #eaf6ed;
+  border-color: #56a36b;
+  color: #268346;
+  animation: voice-glow 1.5s infinite;
+}
+
+.voice-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #398653;
+  font-size: 12px;
+  margin: 8px 4px;
+}
+
+.voice-pulse {
+  width: 9px;
+  height: 9px;
+  background: #37a65c;
+  border-radius: 50%;
+  animation: voice-pulse 1s infinite;
+}
+
+.voice-error {
+  color: #d14c4c;
+  font-size: 12px;
+  margin: 8px 4px;
+}
+
+@keyframes voice-pulse {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.4;
+    transform: scale(1.5);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes voice-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(55, 166, 92, 0.2);
+  }
+
+  70% {
+    box-shadow: 0 0 0 7px rgba(55, 166, 92, 0);
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 rgba(55, 166, 92, 0);
+  }
 }

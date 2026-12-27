@@ -622,10 +622,21 @@ async def test_chat_and_stream_routes_keep_bearer_auth_and_streaming(agent_setup
         streamed = await api_client.post(
             "/agent/chat/stream",
             headers=headers,
-            json=payload,
+            data=payload,
         )
         assert streamed.status_code == 200
         assert streamed.text == "Streaming reply."
+
+        attachment_response = await api_client.post(
+            "/agent/chat/stream",
+            headers=headers,
+            data=payload,
+            files={"files": ("note.txt", b"contents", "text/plain")},
+        )
+        assert attachment_response.status_code == 501
+        assert attachment_response.json()["detail"] == (
+            "File attachments are not supported by chat yet."
+        )
 
     db = agent_setup["session_factory"]()
     try:
