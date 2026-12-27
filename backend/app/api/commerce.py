@@ -13,6 +13,8 @@ from app.api.schemas import (
     RestaurantResponse,
     AdditionalOrderConfirmationRequest,
     AdditionalOrderConfirmationResponse,
+    FinalOrderVerificationRequest,
+    FinalOrderVerificationResponse,
     OrderPreviewResponse,
     OrderPlacementRequest,
     OrderResponse,
@@ -26,6 +28,7 @@ from app.db.commerce_models import (
 )
 from app.services.commerce_service import (
     add_dish_to_cart,
+    build_validation_checks,
     cart_contents,
     cancel_order,
     get_or_create_cart,
@@ -39,6 +42,7 @@ from app.services.commerce_service import (
     preview_order,
     remove_dish_from_cart,
     search_restaurants,
+    verify_final_order,
 )
 
 
@@ -174,6 +178,7 @@ def preview(
     db: Session = Depends(get_db),
 ):
     confirmation, items, eta_minutes = preview_order(db, current_user)
+    checks = build_validation_checks(db, current_user)
     return OrderPreviewResponse(
         confirmation_id=confirmation.id,
         additional_confirmation_id=None,
@@ -189,6 +194,19 @@ def preview(
         eta_minutes=eta_minutes,
         delivery_address=current_user.delivery_address,
         requires_additional_confirmation=confirmation.total > 2000,
+        stage_1_status="COMPLETED",
+        validation_checks=checks,
+    )
+
+
+@router.post("/orders/verify", response_model=FinalOrderVerificationResponse)
+def verify_order(
+    request: FinalOrderVerificationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return FinalOrderVerificationResponse.model_validate(
+        verify_final_order(db, current_user, request.confirmation_id)
     )
 
 

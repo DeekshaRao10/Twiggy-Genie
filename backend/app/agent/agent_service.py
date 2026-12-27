@@ -1759,40 +1759,70 @@ class AgentService:
                     "MCP order placement failed."
                 ) from None
 
-        data, is_error = self._mcp_result_data(result)
+            data, is_error = self._mcp_result_data(result)
 
-        if (
-            elicitation_messages
-            and not additional_confirmation
-        ):
+            if (
+                elicitation_messages
+                and not additional_confirmation
+            ):
 
-            additional_pending = {
-                **pending_confirmation,
-                "stage": "additional_confirmation",
-            }
+                additional_pending = {
+                    **pending_confirmation,
+                    "stage": "additional_confirmation",
+                }
+
+                return (
+                    "Orders above ₹2,000 need an additional "
+                    "confirmation. "
+                    f"The exact total is ₹{pending_confirmation['total']}. "
+                    "Reply “yes” to confirm this order, or tell me "
+                    "what you would like to change.",
+                    additional_pending,
+                )
+
+            if is_error:
+                reason = self._safe_tool_error(data)
+                should_refresh_preview = (
+                    "preview_order" in tool_names
+                    and any(
+                        token in reason.lower()
+                        for token in (
+                            "changed",
+                            "expired",
+                            "budget",
+                        )
+                    )
+                )
+                if should_refresh_preview:
+                    try:
+                        preview_res = await mcp_client.call_tool(
+                            "preview_order",
+                            {},
+                        )
+                        preview_data, preview_err = self._mcp_result_data(
+                            preview_res
+                        )
+                        if not preview_err:
+                            rendered = self._preview_response(preview_data)
+                            if rendered is not None:
+                                preview_text, fresh_pending = rendered
+                                return (
+                                    f"I could not place the order: {reason}\n\n"
+                                    f"Here is an updated preview:\n{preview_text}",
+                                    fresh_pending,
+                                )
+                    except Exception:
+                        pass
+
+                return (
+                    f"I could not place the order: {reason}",
+                    None,
+                )
 
             return (
-                "Orders above ₹2,000 need an additional "
-                "confirmation. "
-                f"The exact total is ₹{pending_confirmation['total']}. "
-                "Reply “yes” to confirm this order, or tell me "
-                "what you would like to change.",
-                additional_pending,
-            )
-
-        if is_error:
-
-            return (
-                "I could not place the order. The preview may "
-                "have expired or the cart may have changed; "
-                "please preview it again.",
+                self._order_response(data),
                 None,
             )
-
-        return (
-            self._order_response(data),
-            None,
-        )
 
 
 agent_service = AgentService()

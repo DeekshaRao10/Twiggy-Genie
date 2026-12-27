@@ -122,6 +122,14 @@ export const api = {
       method: 'POST',
     }),
 
+  verifyOrder: (confirmationId) =>
+    request('/orders/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+      }),
+    }),
+
   confirmAdditionalOrder: (confirmationId, acknowledgedTotal) =>
     request('/orders/confirm-additional', {
       method: 'POST',

@@ -1,7 +1,9 @@
 import logging
 import math
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -31,6 +33,22 @@ STATUS_SEQUENCE = [
     "DELIVERED",
 ]
 logger = logging.getLogger(__name__)
+_CONFIRMATION_LOCKS_GUARD = threading.Lock()
+_CONFIRMATION_LOCKS: dict[uuid.UUID, threading.Lock] = {}
+
+
+@contextmanager
+def _confirmation_lock(confirmation_id: uuid.UUID):
+    with _CONFIRMATION_LOCKS_GUARD:
+        lock = _CONFIRMATION_LOCKS.setdefault(
+            confirmation_id,
+            threading.Lock(),
+        )
+    lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def utc_now():
@@ -304,6 +322,7 @@ def cart_snapshot(db: Session, cart: Cart):
         .join(Dish, CartItem.dish_id == Dish.id)
         .where(CartItem.cart_id == cart.id)
         .order_by(CartItem.id)
+        .execution_options(populate_existing=True)
     ).all()
 
     for cart_item, dish in rows:
@@ -320,6 +339,30 @@ def cart_snapshot(db: Session, cart: Cart):
     return items, total
 
 
+CITY_ALIASES = {
+    "bangalore": "Bengaluru",
+    "banglore": "Bengaluru",
+    "bengalooru": "Bengaluru",
+    "blr": "Bengaluru",
+    "bombay": "Mumbai",
+    "bom": "Mumbai",
+    "new delhi": "Delhi",
+    "ncr": "Delhi",
+    "madras": "Chennai",
+    "poona": "Pune",
+    "hyd": "Hyderabad",
+}
+
+
+def normalize_city_name(city: str | None) -> str | None:
+    if not city:
+        return None
+    cleaned = " ".join(city.strip().split())
+    if not cleaned:
+        return None
+    return CITY_ALIASES.get(cleaned.lower(), cleaned)
+
+
 def search_restaurants(
     db: Session,
     user: User,
@@ -334,10 +377,13 @@ def search_restaurants(
     longitude=None,
 ):
     statement = select(Restaurant)
-    if city:
-        statement = statement.where(Restaurant.city.ilike(city))
-    if cuisine:
-        statement = statement.where(Restaurant.cuisine.ilike(cuisine))
+    normalized_city = normalize_city_name(city)
+    if normalized_city:
+        statement = statement.where(Restaurant.city.ilike(normalized_city))
+    if cuisine and cuisine.strip():
+        statement = statement.where(
+            Restaurant.cuisine.ilike(f"%{cuisine.strip()}%")
+        )
     if rating is not None:
         statement = statement.where(Restaurant.rating >= rating)
     if available is not None:
@@ -465,54 +511,79 @@ def search_restaurants(
     return results
 
 
-def preview_order(db: Session, user: User):
+def _validate_checkout_state(db: Session, user: User):
+    """Run all Step 1/Step 2 server-side commerce and safety validations."""
     cart = get_or_create_cart(db, user)
-    items, total = cart_snapshot(db, cart)
+    rows = db.execute(
+        select(CartItem, Dish, Restaurant)
+        .outerjoin(Dish, CartItem.dish_id == Dish.id)
+        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .where(CartItem.cart_id == cart.id)
+        .order_by(CartItem.id)
+        .execution_options(populate_existing=True)
+    ).all()
 
-    if not items:
+    if not rows:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cart is empty.",
         )
 
-    dish_ids = [item["dish_id"] for item in items]
-    dish_rows = db.execute(
-        select(Dish, Restaurant)
-        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
-        .where(Dish.id.in_(dish_ids))
-    ).all()
-    dish_map = {dish.id: (dish, restaurant) for dish, restaurant in dish_rows}
-
+    items = []
+    total = 0
     restaurants_by_id: dict[str, Restaurant] = {}
     prep_by_restaurant: dict[str, int] = {}
-    for item in items:
-        entry = dish_map.get(item["dish_id"])
-        if entry is None:
-            raise HTTPException(status_code=404, detail="Dish not found.")
-        dish, restaurant = entry
-        if not dish_matches_profile(dish, user):
-            raise HTTPException(
-                status_code=400,
-                detail="Cart conflicts with your diet or allergen profile.",
-            )
 
+    for cart_item, dish, restaurant in rows:
+        if cart_item.quantity < 1 or cart_item.quantity > 20:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cart item quantity must be between 1 and 20.",
+            )
+        if dish is None:
+            raise HTTPException(status_code=404, detail="Dish not found.")
         if restaurant is None:
             raise HTTPException(status_code=404, detail="Restaurant not found.")
         if not restaurant.is_open:
             raise HTTPException(
-                status_code=400,
-                detail=f"Restaurant {restaurant.id} is closed.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Restaurant {restaurant.name} ({restaurant.id}) is closed.",
+            )
+        if not dish_matches_profile(dish, user):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Dish {dish.name} conflicts with your diet or allergen profile.",
             )
 
+        line_total = dish.price * cart_item.quantity
+        total += line_total
+        items.append({
+            "dish_id": dish.id,
+            "name": dish.name,
+            "quantity": cart_item.quantity,
+            "unit_price": dish.price,
+            "line_total": line_total,
+        })
         restaurants_by_id[restaurant.id] = restaurant
         current_prep = prep_by_restaurant.get(restaurant.id, 0)
         if dish.prep_minutes > current_prep:
             prep_by_restaurant[restaurant.id] = dish.prep_minutes
 
-    if not user.delivery_address:
+    if not user.delivery_address or not user.delivery_address.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A delivery address is required before previewing an order.",
+        )
+
+    if user.latitude is not None and not (-90 <= user.latitude <= 90):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Delivery latitude is out of range.",
+        )
+    if user.longitude is not None and not (-180 <= user.longitude <= 180):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Delivery longitude is out of range.",
         )
 
     eta_values = [
@@ -524,8 +595,54 @@ def preview_order(db: Session, user: User):
         )
         for restaurant_id, restaurant in restaurants_by_id.items()
     ]
-
     eta_minutes = max(eta_values)
+    exceeds_budget = user.budget is not None and total > user.budget
+
+    checks = [
+        {
+            "name": "restaurant_open",
+            "status": "PASSED",
+            "detail": "All selected restaurants exist and are open.",
+        },
+        {
+            "name": "dishes_and_prices",
+            "status": "PASSED",
+            "detail": "Dishes verified against current database prices and quantities.",
+        },
+        {
+            "name": "diet_and_allergens",
+            "status": "PASSED",
+            "detail": f"Verified for {user.diet} diet and allergen exclusions.",
+        },
+        {
+            "name": "budget",
+            "status": "WARNING" if exceeds_budget else "PASSED",
+            "detail": (
+                f"Order total ₹{total} exceeds saved budget of ₹{user.budget}."
+                if exceeds_budget
+                else f"Order total ₹{total} is within saved budget."
+            ),
+        },
+        {
+            "name": "delivery_and_total",
+            "status": "PASSED",
+            "detail": f"Delivery fee ₹0, ETA {eta_minutes} min, total ₹{total}.",
+        },
+    ]
+
+    return items, total, eta_minutes, checks
+
+
+def build_validation_checks(
+    db: Session,
+    user: User,
+) -> list[dict]:
+    _, _, _, checks = _validate_checkout_state(db, user)
+    return checks
+
+
+def preview_order(db: Session, user: User):
+    items, total, eta_minutes, _checks = _validate_checkout_state(db, user)
     delivery_snapshot = {
         "delivery_address": user.delivery_address,
         "latitude": user.latitude,
@@ -537,7 +654,11 @@ def preview_order(db: Session, user: User):
         cart_snapshot={
             "items": items,
             "total": total,
+            "delivery_fee": 0,
             "eta_minutes": eta_minutes,
+            "budget": user.budget,
+            "diet": user.diet,
+            "allergens": list(user.allergens or []),
             **delivery_snapshot,
         },
         total=total,
@@ -548,6 +669,188 @@ def preview_order(db: Session, user: User):
     db.refresh(confirmation)
 
     return confirmation, items, eta_minutes
+
+
+def _describe_snapshot_mismatch(
+    snapshot: dict,
+    current_items: list[dict],
+    current_total: int,
+    user: User,
+) -> str | None:
+    old_items = snapshot.get("items") or []
+    old_by_dish = {item["dish_id"]: item for item in old_items}
+    new_by_dish = {item["dish_id"]: item for item in current_items}
+
+    if set(old_by_dish) != set(new_by_dish):
+        return "Cart items changed after preview. Review the updated preview and confirm again."
+
+    for dish_id, new_item in new_by_dish.items():
+        old_item = old_by_dish[dish_id]
+        if old_item["unit_price"] != new_item["unit_price"]:
+            return (
+                f"Price changed for {new_item['name']} "
+                f"(₹{old_item['unit_price']} -> ₹{new_item['unit_price']}). "
+                "Review the updated preview and confirm again."
+            )
+        if old_item["quantity"] != new_item["quantity"]:
+            return (
+                f"Quantity changed for {new_item['name']} "
+                f"({old_item['quantity']} -> {new_item['quantity']}). "
+                "Review the updated preview and confirm again."
+            )
+
+    if snapshot.get("total") != current_total:
+        return "Order total changed after preview. Review the updated preview and confirm again."
+
+    if snapshot.get("delivery_address") != user.delivery_address:
+        return "Delivery address changed after preview. Preview the order again."
+    if snapshot.get("latitude") != user.latitude or snapshot.get("longitude") != user.longitude:
+        return "Delivery coordinates changed after preview. Preview the order again."
+
+    if (
+        "budget" in snapshot
+        and user.budget != snapshot["budget"]
+        and user.budget is not None
+        and current_total > user.budget
+    ):
+        return (
+            f"Your saved budget changed to ₹{user.budget} and the order total "
+            f"(₹{current_total}) exceeds it. Review the updated preview and confirm again."
+        )
+
+    return None
+
+
+def _verify_step_2_confirmation(
+    db: Session,
+    user: User,
+    confirmation: OrderConfirmation | None,
+):
+    if confirmation is None or confirmation.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Confirmation not found.",
+        )
+
+    if confirmation.consumed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Confirmation has already been consumed.",
+        )
+
+    if as_utc(confirmation.expires_at) <= utc_now():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirmation has expired.",
+        )
+
+    # Independently re-validate restaurants, dishes, prices, quantities,
+    # dietary/allergen profile, budget, delivery address, and ETA against DB.
+    current_items, current_total, eta_minutes, checks = _validate_checkout_state(
+        db,
+        user,
+    )
+    snapshot = confirmation.cart_snapshot or {}
+    mismatch = _describe_snapshot_mismatch(
+        snapshot,
+        current_items,
+        current_total,
+        user,
+    )
+    if mismatch is not None or confirmation.total != current_total:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=mismatch or "Cart changed after preview. Preview the order again.",
+        )
+
+    checks.append({
+        "name": "confirmation_credential",
+        "status": "PASSED",
+        "detail": "Confirmation ID is valid, unexpired, and unused.",
+    })
+    return current_items, current_total, eta_minutes, checks
+
+
+def verify_final_order(
+    db: Session,
+    user: User,
+    confirmation_id: uuid.UUID,
+):
+    with _confirmation_lock(confirmation_id):
+        confirmation = db.scalar(
+            select(OrderConfirmation)
+            .where(OrderConfirmation.id == confirmation_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        try:
+            current_items, current_total, _eta, checks = _verify_step_2_confirmation(
+                db,
+                user,
+                confirmation,
+            )
+            return {
+                "stage_2_status": "COMPLETED",
+                "confirmation_id": confirmation.id,
+                "message": "Final order verification passed.",
+                "total": current_total,
+                "requires_additional_confirmation": current_total > 2000,
+                "validation_checks": checks,
+                "fresh_preview": None,
+            }
+        except HTTPException as exc:
+            fresh_preview = None
+            can_repreview = (
+                confirmation is not None
+                and confirmation.user_id == user.id
+                and confirmation.consumed_at is None
+                and exc.status_code in {status.HTTP_400_BAD_REQUEST, status.HTTP_409_CONFLICT}
+            )
+            if can_repreview:
+                try:
+                    confirmation.consumed_at = utc_now()
+                    new_conf, new_items, new_eta = preview_order(db, user)
+                    new_checks = build_validation_checks(db, user)
+                    fresh_preview = {
+                        "confirmation_id": new_conf.id,
+                        "additional_confirmation_id": None,
+                        "expires_at": new_conf.expires_at,
+                        "items": new_items,
+                        "delivery_fee": 0,
+                        "total": new_conf.total,
+                        "budget": user.budget,
+                        "exceeds_budget": (
+                            user.budget is not None and new_conf.total > user.budget
+                        ),
+                        "eta_minutes": new_eta,
+                        "delivery_address": user.delivery_address,
+                        "requires_additional_confirmation": new_conf.total > 2000,
+                        "stage_1_status": "COMPLETED",
+                        "validation_checks": new_checks,
+                    }
+                except HTTPException:
+                    db.rollback()
+                    fresh_preview = None
+
+            return {
+                "stage_2_status": "FAILED",
+                "confirmation_id": confirmation_id,
+                "message": str(exc.detail),
+                "total": fresh_preview["total"] if fresh_preview else None,
+                "requires_additional_confirmation": (
+                    fresh_preview["requires_additional_confirmation"]
+                    if fresh_preview
+                    else False
+                ),
+                "validation_checks": [
+                    {
+                        "name": "final_verification",
+                        "status": "FAILED",
+                        "detail": str(exc.detail),
+                    }
+                ],
+                "fresh_preview": fresh_preview,
+            }
 
 
 def issue_additional_confirmation(
@@ -659,159 +962,100 @@ def place_order(
     confirmation_id: uuid.UUID,
     additional_confirmation_id: uuid.UUID | None,
 ):
-    confirmation = db.scalar(
-        select(OrderConfirmation)
-        .where(OrderConfirmation.id == confirmation_id)
-        .with_for_update()
-    )
-    if (
-        confirmation is None
-        or confirmation.user_id != user.id
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Confirmation not found.",
-        )
-
-    if confirmation.consumed_at is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Confirmation has already been consumed.",
-        )
-
-    if as_utc(confirmation.expires_at) <= utc_now():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Confirmation has expired.",
-        )
-
-    cart = get_or_create_cart(db, user)
-    current_items, current_total = cart_snapshot(db, cart)
-    snapshot = confirmation.cart_snapshot or {}
-
-    if (
-        snapshot.get("items") != current_items
-        or snapshot.get("total") != current_total
-        or confirmation.total != current_total
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Cart changed after preview. Preview the order again.",
-        )
-
-    if snapshot.get("delivery_address") != user.delivery_address:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Delivery address changed after preview. Preview the order again.",
-        )
-    if snapshot.get("latitude") != user.latitude:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Delivery coordinates changed after preview. Preview the order again.",
-        )
-    if snapshot.get("longitude") != user.longitude:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Delivery coordinates changed after preview. Preview the order again.",
-        )
-
-    if current_total > 2000:
-        if additional_confirmation_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="An additional confirmation is required.",
-            )
-
-        additional = db.scalar(
+    with _confirmation_lock(confirmation_id):
+        confirmation = db.scalar(
             select(OrderConfirmation)
-            .where(OrderConfirmation.id == additional_confirmation_id)
+            .where(OrderConfirmation.id == confirmation_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if additional is None or additional.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Additional confirmation not found.",
-            )
-        if additional.consumed_at is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Additional confirmation has already been consumed.",
-            )
-        if as_utc(additional.expires_at) <= utc_now():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Additional confirmation has expired.",
-            )
-
-        additional_snapshot = additional.cart_snapshot or {}
-        if (
-            additional_snapshot.get("kind") != "additional_confirmation"
-            or additional_snapshot.get("preview_confirmation_id")
-            != str(confirmation_id)
-            or additional_snapshot.get("items") != current_items
-            or additional_snapshot.get("total") != current_total
-            or additional.total != current_total
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Additional confirmation does not match this preview.",
-            )
-        if (
-            additional_snapshot.get("delivery_address")
-            != user.delivery_address
-            or additional_snapshot.get("latitude") != user.latitude
-            or additional_snapshot.get("longitude") != user.longitude
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Delivery details changed after additional confirmation.",
-            )
-
-    for item in current_items:
-        dish = validate_dish_for_user(db, item["dish_id"], user)
-        restaurant = db.get(Restaurant, dish.restaurant_id)
-        if restaurant is None:
-            raise HTTPException(status_code=404, detail="Restaurant not found.")
-        if not restaurant.is_open:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Restaurant {restaurant.id} is closed.",
-            )
-
-    if not user.delivery_address:
-        raise HTTPException(
-            status_code=400,
-            detail="A delivery address is required.",
+        current_items, current_total, eta_minutes, _checks = (
+            _verify_step_2_confirmation(db, user, confirmation)
         )
+        snapshot = confirmation.cart_snapshot or {}
 
-    order = Order(
-        user_id=user.id,
-        status="PLACED",
-        total=current_total,
-        delivery_address=user.delivery_address,
-        eta_minutes=int(snapshot["eta_minutes"]),
-    )
-    db.add(order)
-    db.flush()
+        if current_total > 2000:
+            if additional_confirmation_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="An additional confirmation is required.",
+                )
 
-    for item in current_items:
-        db.add(OrderItem(
-            order_id=order.id,
-            dish_id=item["dish_id"],
-            dish_name=item["name"],
-            quantity=item["quantity"],
-            unit_price=item["unit_price"],
-        ))
+            additional = db.scalar(
+                select(OrderConfirmation)
+                .where(OrderConfirmation.id == additional_confirmation_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if additional is None or additional.user_id != user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Additional confirmation not found.",
+                )
+            if additional.consumed_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Additional confirmation has already been consumed.",
+                )
+            if as_utc(additional.expires_at) <= utc_now():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Additional confirmation has expired.",
+                )
 
-    for cart_item in get_cart_items(db, cart):
-        db.delete(cart_item)
+            additional_snapshot = additional.cart_snapshot or {}
+            if (
+                additional_snapshot.get("kind") != "additional_confirmation"
+                or additional_snapshot.get("preview_confirmation_id")
+                != str(confirmation_id)
+                or additional_snapshot.get("items") != current_items
+                or additional_snapshot.get("total") != current_total
+                or additional.total != current_total
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Additional confirmation does not match this preview.",
+                )
+            if (
+                additional_snapshot.get("delivery_address")
+                != user.delivery_address
+                or additional_snapshot.get("latitude") != user.latitude
+                or additional_snapshot.get("longitude") != user.longitude
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Delivery details changed after additional confirmation.",
+                )
 
-    confirmation.consumed_at = utc_now()
-    if current_total > 2000:
-        additional.consumed_at = utc_now()
-    db.commit()
-    db.refresh(order)
-    return order
+        cart = get_or_create_cart(db, user)
+        order = Order(
+            user_id=user.id,
+            status="PLACED",
+            total=current_total,
+            delivery_address=user.delivery_address,
+            eta_minutes=int(snapshot.get("eta_minutes", eta_minutes)),
+        )
+        db.add(order)
+        db.flush()
+
+        for item in current_items:
+            db.add(OrderItem(
+                order_id=order.id,
+                dish_id=item["dish_id"],
+                dish_name=item["name"],
+                quantity=item["quantity"],
+                unit_price=item["unit_price"],
+            ))
+
+        for cart_item in get_cart_items(db, cart):
+            db.delete(cart_item)
+
+        confirmation.consumed_at = utc_now()
+        if current_total > 2000:
+            additional.consumed_at = utc_now()
+        db.commit()
+        db.refresh(order)
+        return order
 
 
 def sync_simulated_order_statuses(

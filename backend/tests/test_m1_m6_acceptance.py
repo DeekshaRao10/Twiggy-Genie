@@ -672,6 +672,95 @@ def test_phase6_health_and_settings_normalization(isolated_api):
     assert AgentService._is_explicit_affirmation("Sounds good I guess.") is False
 
 
+def test_profile_edit_email_password_change_and_order_simulator(isolated_api):
+    from datetime import datetime, timedelta, timezone
+    from app.db.commerce_models import Order
+    from app.services.commerce_service import sync_simulated_order_statuses
+
+    client = isolated_api["client"]
+    _u1, h1 = _register_and_login(client, "prof1@example.com", "InitialPass123", "Prof One")
+    _u2, h2 = _register_and_login(client, "prof2@example.com", "InitialPass123", "Prof Two")
+
+    # Profile update with display_name + email
+    upd = client.patch(
+        "/users/me",
+        headers=h1,
+        json={
+            "display_name": "Prof One Updated",
+            "email": "prof1-new@example.com",
+            "city": "Bengaluru",
+            "delivery_address": "MG Road",
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "diet": "veg",
+            "allergens": ["Peanut"],
+            "budget": 650,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["display_name"] == "Prof One Updated"
+    assert upd.json()["email"] == "prof1-new@example.com"
+
+    # Duplicate email rejected
+    dup = client.patch("/users/me", headers=h2, json={"email": "prof1-new@example.com"})
+    assert dup.status_code == 409
+
+    # Blank display_name rejected
+    blank = client.patch("/users/me", headers=h1, json={"display_name": "   "})
+    assert blank.status_code == 422
+
+    # Change password
+    bad_pw = client.post(
+        "/auth/change-password",
+        headers=h1,
+        json={"current_password": "WrongPassword", "new_password": "NewPassword123"},
+    )
+    assert bad_pw.status_code == 400
+
+    ok_pw = client.post(
+        "/auth/change-password",
+        headers=h1,
+        json={"current_password": "InitialPass123", "new_password": "NewPassword123"},
+    )
+    assert ok_pw.status_code == 200
+
+    # Old password fails, new password logs in
+    assert client.post("/auth/login", json={"email": "prof1-new@example.com", "password": "InitialPass123"}).status_code == 401
+    assert client.post("/auth/login", json={"email": "prof1-new@example.com", "password": "NewPassword123"}).status_code == 200
+
+    # Place two orders: one stays active for automatic simulator, one gets cancelled
+    client.post("/api/cart/items", headers=h1, json={"dish_id": "D1002", "quantity": 1})
+    p1 = client.post("/api/orders/preview", headers=h1).json()
+    o1 = client.post("/api/orders", headers=h1, json={"confirmation_id": p1["confirmation_id"]}).json()
+
+    client.post("/api/cart/items", headers=h1, json={"dish_id": "D1002", "quantity": 1})
+    p2 = client.post("/api/orders/preview", headers=h1).json()
+    o2 = client.post("/api/orders", headers=h1, json={"confirmation_id": p2["confirmation_id"]}).json()
+    assert client.post(f"/api/orders/{o2['id']}/cancel", headers=h1).status_code == 200
+
+    # Order history list isolated per user
+    assert len(client.get("/api/orders", headers=h1).json()) == 2
+    assert client.get("/api/orders", headers=h2).json() == []
+
+    # Backdate o1 and o2 by 25 seconds so simulator advances o1 -> DELIVERED and leaves o2 CANCELLED
+    session = isolated_api["session_factory"]()
+    try:
+        past = datetime.now(timezone.utc) - timedelta(seconds=25)
+        order1 = session.get(Order, UUID(o1["id"]))
+        order2 = session.get(Order, UUID(o2["id"]))
+        order1.created_at = past
+        order2.created_at = past
+        session.commit()
+        updated = sync_simulated_order_statuses(session, step_seconds=5.0)
+        assert updated == 1
+        session.refresh(order1)
+        session.refresh(order2)
+        assert order1.status == "DELIVERED"
+        assert order2.status == "CANCELLED"
+    finally:
+        session.close()
+
+
 @pytest.mark.anyio
 async def test_gemini_falls_back_on_429_rate_limit():
     from app.services.gemini import GeminiService

@@ -230,6 +230,12 @@ class OrderPreviewItemResponse(BaseModel):
     line_total: int
 
 
+class ValidationCheckResponse(BaseModel):
+    name: str
+    status: Literal["PASSED", "WARNING", "FAILED"]
+    detail: str
+
+
 class OrderPreviewResponse(BaseModel):
     confirmation_id: UUID
     additional_confirmation_id: UUID | None = None
@@ -242,6 +248,22 @@ class OrderPreviewResponse(BaseModel):
     eta_minutes: int
     delivery_address: str | None
     requires_additional_confirmation: bool
+    stage_1_status: Literal["COMPLETED", "FAILED"] = "COMPLETED"
+    validation_checks: list[ValidationCheckResponse] = Field(default_factory=list)
+
+
+class FinalOrderVerificationRequest(BaseModel):
+    confirmation_id: UUID
+
+
+class FinalOrderVerificationResponse(BaseModel):
+    stage_2_status: Literal["COMPLETED", "FAILED"]
+    confirmation_id: UUID
+    message: str
+    total: int | None = None
+    requires_additional_confirmation: bool = False
+    validation_checks: list[ValidationCheckResponse] = Field(default_factory=list)
+    fresh_preview: OrderPreviewResponse | None = None
 
 
 class OrderPlacementRequest(BaseModel):

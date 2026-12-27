@@ -7,11 +7,15 @@ import {
   PanelLeftClose, ArrowUp, LogOut,
   LoaderCircle, Trash2, ShoppingBasket,
   RefreshCw, X, Copy, Pencil, Check,
-  Mic, MicOff, Volume2, VolumeX
+  Mic, MicOff, Volume2, VolumeX,
+  Store, Package, Minus
 } from 'lucide-react'
 
 import Auth from './Auth'
 import { api } from './api'
+import ProfileSettingsModal from './components/ProfileSettingsModal'
+import RestaurantsView from './components/RestaurantsView'
+import OrdersView from './components/OrdersView'
 import restaurantIllustration from './assets/twiggy-restaurant-illustration.svg'
 import './App.css'
 
@@ -371,6 +375,36 @@ function selectedConversationKey(userId) {
   return `twiggy_selected_conversation:${userId}`
 }
 
+function workspaceViewKey(userId) {
+  return `twiggy_workspace_view:${userId}`
+}
+
+function appSettingsKey(userId) {
+  return `twiggy_app_settings:${userId}`
+}
+
+const DEFAULT_APP_SETTINGS = {
+  theme: 'light',
+  voiceInputEnabled: true,
+  autoSpeakResponses: false,
+}
+
+function loadUserAppSettings(userId) {
+  if (!userId) return { ...DEFAULT_APP_SETTINGS }
+  try {
+    const raw = localStorage.getItem(appSettingsKey(userId))
+    if (!raw) return { ...DEFAULT_APP_SETTINGS }
+    const parsed = JSON.parse(raw)
+    return {
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      voiceInputEnabled: parsed.voiceInputEnabled !== false,
+      autoSpeakResponses: Boolean(parsed.autoSpeakResponses),
+    }
+  } catch {
+    return { ...DEFAULT_APP_SETTINGS }
+  }
+}
+
 function normalizeMessages(data) {
   return data
     .filter(item => item.role === 'user' || item.role === 'assistant')
@@ -410,6 +444,23 @@ function App() {
   const [isListening, setIsListening] = useState(false)
   const [voiceError, setVoiceError] = useState('')
   const [speakingMessageId, setSpeakingMessageId] = useState(null)
+
+  // Workspace views, profile/settings modal, and interactive cart checkout
+  const [workspaceView, setWorkspaceView] = useState('conversations')
+  const [modalTab, setModalTab] = useState(null)
+  const [appSettings, setAppSettings] = useState(() => ({ ...DEFAULT_APP_SETTINGS }))
+  const [cartActionLoadingId, setCartActionLoadingId] = useState(null)
+  const [cartPreview, setCartPreview] = useState(null)
+  const [cartPreviewLoading, setCartPreviewLoading] = useState(false)
+  const [stage1Status, setStage1Status] = useState('idle')
+  const [stage2Status, setStage2Status] = useState('idle')
+  const [stage2Loading, setStage2Loading] = useState(false)
+  const [stage2Message, setStage2Message] = useState('')
+  const [cartAdditionalConfirmed, setCartAdditionalConfirmed] = useState(false)
+  const [placingCartOrder, setPlacingCartOrder] = useState(false)
+  const [cartCheckoutError, setCartCheckoutError] = useState('')
+  const [lastPlacedOrder, setLastPlacedOrder] = useState(null)
+  const [highlightedOrderId, setHighlightedOrderId] = useState(null)
 
   const conversationIdRef = useRef(null)
   const selectionSequenceRef = useRef(0)
@@ -968,6 +1019,10 @@ function App() {
     }, 0)
   }
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = appSettings.theme
+  }, [appSettings.theme])
+
   // Restore login.
   useEffect(() => {
     async function restoreSession() {
@@ -977,6 +1032,12 @@ function App() {
         try {
           const profile = await api.me()
           setUser(profile)
+          const loadedSettings = loadUserAppSettings(profile.id)
+          setAppSettings(loadedSettings)
+          const savedView = sessionStorage.getItem(workspaceViewKey(profile.id))
+          if (savedView === 'restaurants' || savedView === 'orders' || savedView === 'conversations') {
+            setWorkspaceView(savedView)
+          }
         } catch {
           sessionStorage.removeItem('twiggy_token')
         }
@@ -1080,10 +1141,184 @@ function App() {
     })
   }, [messages, loading, isStreamingMessage])
 
+  const handleAuthenticated = useCallback(profile => {
+    setUser(profile)
+    const loadedSettings = loadUserAppSettings(profile.id)
+    setAppSettings(loadedSettings)
+    const savedView = sessionStorage.getItem(workspaceViewKey(profile.id))
+    if (savedView === 'restaurants' || savedView === 'orders' || savedView === 'conversations') {
+      setWorkspaceView(savedView)
+    } else {
+      setWorkspaceView('conversations')
+    }
+  }, [])
+
+  const updateAppSettings = useCallback(nextSettings => {
+    setAppSettings(nextSettings)
+    if (user?.id) {
+      localStorage.setItem(appSettingsKey(user.id), JSON.stringify(nextSettings))
+    }
+    if (!nextSettings.voiceInputEnabled) {
+      stopVoiceInput({ discardTranscript: true })
+    }
+  }, [user])
+
+  const switchWorkspaceView = useCallback(nextView => {
+    setWorkspaceView(nextView)
+    if (user?.id) {
+      sessionStorage.setItem(workspaceViewKey(user.id), nextView)
+    }
+  }, [user])
+
+  const handleCartMutated = useCallback(nextCart => {
+    setCart(nextCart)
+    setCartPreview(null)
+    setStage1Status('idle')
+    setStage2Status('idle')
+    setStage2Message('')
+    setCartAdditionalConfirmed(false)
+    setCartCheckoutError('')
+    setLastPlacedOrder(null)
+  }, [])
+
+  async function handleCartQuantityChange(dishId, delta) {
+    setCartActionLoadingId(dishId)
+    setCartCheckoutError('')
+    setLastPlacedOrder(null)
+    try {
+      const updated = delta > 0
+        ? await api.addToCart(dishId, delta)
+        : await api.removeFromCart(dishId, Math.abs(delta))
+      setCart(updated)
+      setCartPreview(null)
+      setStage1Status('idle')
+      setStage2Status('idle')
+      setStage2Message('')
+      setCartAdditionalConfirmed(false)
+    } catch (err) {
+      setCartCheckoutError(err.message || 'Unable to update cart.')
+    } finally {
+      setCartActionLoadingId(null)
+    }
+  }
+
+  async function handleCartRemoveItem(dishId) {
+    setCartActionLoadingId(dishId)
+    setCartCheckoutError('')
+    setLastPlacedOrder(null)
+    try {
+      const updated = await api.removeFromCart(dishId)
+      setCart(updated)
+      setCartPreview(null)
+      setStage1Status('idle')
+      setStage2Status('idle')
+      setStage2Message('')
+      setCartAdditionalConfirmed(false)
+    } catch (err) {
+      setCartCheckoutError(err.message || 'Unable to remove item.')
+    } finally {
+      setCartActionLoadingId(null)
+    }
+  }
+
+  async function handleCartPreview() {
+    setCartPreviewLoading(true)
+    setCartCheckoutError('')
+    setLastPlacedOrder(null)
+    setStage1Status('idle')
+    setStage2Status('idle')
+    setStage2Message('')
+    setCartAdditionalConfirmed(false)
+    try {
+      const preview = await api.previewOrder()
+      setCartPreview(preview)
+      setStage1Status(preview.stage_1_status || 'COMPLETED')
+    } catch (err) {
+      setCartPreview(null)
+      setStage1Status('FAILED')
+      setCartCheckoutError(err.message || 'Unable to preview order.')
+    } finally {
+      setCartPreviewLoading(false)
+    }
+  }
+
+  async function handleVerifyFinalOrder() {
+    if (!cartPreview || stage2Loading) return
+    setStage2Loading(true)
+    setCartCheckoutError('')
+    setStage2Message('')
+    try {
+      const verification = await api.verifyOrder(cartPreview.confirmation_id)
+      if (verification.stage_2_status === 'COMPLETED') {
+        setStage2Status('COMPLETED')
+        setStage2Message(verification.message || 'Final order verification passed.')
+      } else {
+        setStage2Status('FAILED')
+        setStage2Message(verification.message || 'Order details changed after preview.')
+        setCartAdditionalConfirmed(false)
+        if (verification.fresh_preview) {
+          setCartPreview(verification.fresh_preview)
+          setStage1Status(verification.fresh_preview.stage_1_status || 'COMPLETED')
+          void loadCart()
+        }
+      }
+    } catch (err) {
+      setStage2Status('FAILED')
+      setStage2Message(err.message || 'Final order verification failed.')
+    } finally {
+      setStage2Loading(false)
+    }
+  }
+
+  async function handlePlaceCartOrder() {
+    if (
+      !cartPreview ||
+      placingCartOrder ||
+      stage1Status !== 'COMPLETED' ||
+      stage2Status !== 'COMPLETED'
+    ) {
+      return
+    }
+    if (cartPreview.requires_additional_confirmation && !cartAdditionalConfirmed) {
+      setCartCheckoutError('Please explicitly confirm the high-value order total above ₹2,000.')
+      return
+    }
+
+    setPlacingCartOrder(true)
+    setCartCheckoutError('')
+    try {
+      let additionalId = null
+      if (cartPreview.requires_additional_confirmation) {
+        const ack = await api.confirmAdditionalOrder(
+          cartPreview.confirmation_id,
+          cartPreview.total
+        )
+        additionalId = ack.additional_confirmation_id
+      }
+      const order = await api.placeOrder(cartPreview.confirmation_id, additionalId)
+      setLastPlacedOrder(order)
+      setHighlightedOrderId(order.id)
+      setCartPreview(null)
+      setStage1Status('idle')
+      setStage2Status('idle')
+      setStage2Message('')
+      setCartAdditionalConfirmed(false)
+      void loadCart()
+    } catch (err) {
+      setStage2Status('FAILED')
+      setStage2Message(err.message || 'Final verification failed during order placement.')
+      setCartCheckoutError(err.message || 'Unable to place order.')
+      setCartAdditionalConfirmed(false)
+    } finally {
+      setPlacingCartOrder(false)
+    }
+  }
+
   // Load old messages.
   const selectConversation = useCallback(async conversation => {
     stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
+    switchWorkspaceView('conversations')
 
     const selectionSequence = ++selectionSequenceRef.current
     const historySequence = ++historySequenceRef.current
@@ -1131,7 +1366,7 @@ function App() {
         }
       }
     }
-  }, [conversationErrors, refreshConversationMessages, user])
+  }, [conversationErrors, refreshConversationMessages, switchWorkspaceView, user])
 
   useEffect(() => {
     selectConversationRef.current = selectConversation
@@ -1141,6 +1376,7 @@ function App() {
   function startNewChat() {
     stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
+    switchWorkspaceView('conversations')
 
     const wasConversationSelected =
       conversationIdRef.current !== null
@@ -1440,6 +1676,14 @@ function App() {
         })
 
         void loadConversations()
+        void loadCart()
+
+        if (appSettings.autoSpeakResponses) {
+          toggleSpeechPlaybackRef.current({
+            id: temporaryAssistantId,
+            text: completeResponse,
+          })
+        }
       }
 
     } catch (err) {
@@ -1766,6 +2010,15 @@ function App() {
     setCart({ items: [], total: 0 })
     setCartError('')
     setCartOpen(false)
+    setCartPreview(null)
+    setStage1Status('idle')
+    setStage2Status('idle')
+    setStage2Message('')
+    setCartCheckoutError('')
+    setLastPlacedOrder(null)
+    setModalTab(null)
+    setWorkspaceView('conversations')
+    setAppSettings({ ...DEFAULT_APP_SETTINGS })
   }
 
   const cartItemCount = useMemo(
@@ -1820,11 +2073,11 @@ function App() {
 
   // Login screen.
   if (!user) {
-    return <Auth onAuthenticated={setUser} />
+    return <Auth onAuthenticated={handleAuthenticated} />
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={appSettings.theme}>
 
       {/* SIDEBAR */}
       {sidebarOpen && (
@@ -1866,9 +2119,31 @@ function App() {
           <div className="sidebar-section">
             <p className="section-label">YOUR WORKSPACE</p>
 
-            <button className="sidebar-link active">
+            <button
+              type="button"
+              className={`sidebar-link ${workspaceView === 'conversations' ? 'active' : ''}`}
+              onClick={() => switchWorkspaceView('conversations')}
+            >
               <MessageSquare size={17} />
               <span>Conversations</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-link ${workspaceView === 'restaurants' ? 'active' : ''}`}
+              onClick={() => switchWorkspaceView('restaurants')}
+            >
+              <Store size={17} />
+              <span>Restaurants</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-link ${workspaceView === 'orders' ? 'active' : ''}`}
+              onClick={() => switchWorkspaceView('orders')}
+            >
+              <Package size={17} />
+              <span>Orders</span>
             </button>
           </div>
 
@@ -1913,30 +2188,44 @@ function App() {
           {/* SIDEBAR BOTTOM */}
           <div className="sidebar-bottom">
 
-            <button className="sidebar-link">
+            <button
+              type="button"
+              className="sidebar-link"
+              onClick={() => setModalTab('settings')}
+            >
               <Settings size={18} />
               <span>Settings</span>
             </button>
 
             <div className="profile-card">
 
-              <div className="avatar">
-                <User size={18} />
-              </div>
+              <button
+                type="button"
+                className="profile-trigger"
+                onClick={() => setModalTab('profile')}
+                title="Edit profile"
+                aria-label="Edit profile"
+              >
+                <div className="avatar">
+                  <User size={18} />
+                </div>
 
-              <div className="profile-info">
-                <span className="profile-name">
-                  {user.display_name || user.email}
-                </span>
+                <div className="profile-info">
+                  <span className="profile-name">
+                    {user.display_name || user.email}
+                  </span>
 
-                <span className="profile-status">
-                  Personal workspace
-                </span>
-              </div>
+                  <span className="profile-status">
+                    Edit profile · {user.diet} · ₹{user.budget}
+                  </span>
+                </div>
+              </button>
 
               <button
+                type="button"
                 className="icon-button"
                 title="Log out"
+                aria-label="Log out"
                 onClick={logout}
               >
                 <LogOut size={17} />
@@ -1968,7 +2257,11 @@ function App() {
             <span className="breadcrumb-divider">/</span>
 
             <span className="breadcrumb-current">
-              Conversation
+              {workspaceView === 'restaurants'
+                ? 'Restaurants'
+                : workspaceView === 'orders'
+                  ? 'Orders'
+                  : 'Conversation'}
             </span>
 
           </div>
@@ -2000,7 +2293,16 @@ function App() {
 
         </header>
 
-        {/* CHAT CONTAINER */}
+        {/* WORKSPACE CONTENT */}
+        {workspaceView === 'restaurants' ? (
+          <RestaurantsView
+            user={user}
+            onCartUpdated={handleCartMutated}
+            onOpenCart={() => setCartOpen(true)}
+          />
+        ) : workspaceView === 'orders' ? (
+          <OrdersView highlightedOrderId={highlightedOrderId} />
+        ) : (
         <div className="chat-container">
 
           {historyLoading ? (
@@ -2263,27 +2565,29 @@ function App() {
                 <div className="composer-tools">
 
                   {/* VOICE INPUT BUTTON */}
-                  <button
-                    type="button"
-                    className={`voice-button ${
-                      isListening ? 'voice-button-listening' : ''
-                    }`}
-                    onClick={toggleVoiceInput}
-                    disabled={
-                      activeRequest !== null ||
-                      historyLoading ||
-                      Boolean(editingMessageId)
-                    }
-                    title={isListening ? 'Stop recording' : 'Speak to Twiggy'}
-                    aria-label={
-                      isListening ? 'Stop voice input' : 'Start voice input'
-                    }
-                    aria-pressed={isListening}
-                  >
-                    {isListening
-                      ? <MicOff size={18} />
-                      : <Mic size={18} />}
-                  </button>
+                  {appSettings.voiceInputEnabled && (
+                    <button
+                      type="button"
+                      className={`voice-button ${
+                        isListening ? 'voice-button-listening' : ''
+                      }`}
+                      onClick={toggleVoiceInput}
+                      disabled={
+                        activeRequest !== null ||
+                        historyLoading ||
+                        Boolean(editingMessageId)
+                      }
+                      title={isListening ? 'Stop recording' : 'Speak to Twiggy'}
+                      aria-label={
+                        isListening ? 'Stop voice input' : 'Start voice input'
+                      }
+                      aria-pressed={isListening}
+                    >
+                      {isListening
+                        ? <MicOff size={18} />
+                        : <Mic size={18} />}
+                    </button>
+                  )}
 
                   <span className="composer-hint">
                     Your ideas are safe with Twiggy.
@@ -2336,6 +2640,7 @@ function App() {
           </div>
 
         </div>
+        )}
       </main>
 
       {/* CART BACKDROP */}
@@ -2434,15 +2739,205 @@ function App() {
                 </div>
 
                 <div className="cart-item-totals">
-                  <span>Qty {item.quantity}</span>
+                  <div className="cart-qty-controls">
+                    <button
+                      type="button"
+                      className="qty-button"
+                      aria-label={`Decrease ${item.dish.name} quantity`}
+                      disabled={cartActionLoadingId === item.dish.id}
+                      onClick={() => void handleCartQuantityChange(item.dish.id, -1)}
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <span>Qty {item.quantity}</span>
+                    <button
+                      type="button"
+                      className="qty-button"
+                      aria-label={`Increase ${item.dish.name} quantity`}
+                      disabled={cartActionLoadingId === item.dish.id || item.quantity >= 20}
+                      onClick={() => void handleCartQuantityChange(item.dish.id, 1)}
+                    >
+                      <Plus size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="qty-remove-button"
+                      disabled={cartActionLoadingId === item.dish.id}
+                      onClick={() => void handleCartRemoveItem(item.dish.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
 
                   <strong>
-                    Subtotal {formatRupees(item.line_total)}
+                    {formatRupees(item.line_total)}
                   </strong>
                 </div>
 
               </article>
             ))
+          )}
+
+          {(stage1Status === 'FAILED' || cartCheckoutError) && (
+            <div className="cart-error" role="alert">
+              {stage1Status === 'FAILED' && (
+                <p className="verification-stage-line">
+                  <strong>Stage 1: Order Validation – Failed</strong>
+                </p>
+              )}
+              {cartCheckoutError && <p>{cartCheckoutError}</p>}
+            </div>
+          )}
+
+          {lastPlacedOrder && (
+            <div className="cart-order-success" role="status">
+              <strong>Order placed (#{lastPlacedOrder.id.slice(0, 8)})</strong>
+              <span>
+                Status: {lastPlacedOrder.status} · Total {formatRupees(lastPlacedOrder.total)} · ETA {lastPlacedOrder.eta_minutes} min
+              </span>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  switchWorkspaceView('orders')
+                  setCartOpen(false)
+                }}
+              >
+                Track order
+              </button>
+            </div>
+          )}
+
+          {cartPreview && (
+            <div className="cart-preview-box">
+              <h4>Two-Step Order Verification</h4>
+
+              <div className="verification-stages">
+                <div
+                  className={`verification-stage-badge ${
+                    stage1Status === 'COMPLETED' ? 'stage-passed' : 'stage-failed'
+                  }`}
+                >
+                  Stage 1: Order Validation – {stage1Status === 'COMPLETED' ? 'Completed' : 'Failed'}
+                </div>
+                <div
+                  className={`verification-stage-badge ${
+                    stage2Status === 'COMPLETED'
+                      ? 'stage-passed'
+                      : stage2Status === 'FAILED'
+                        ? 'stage-failed'
+                        : 'stage-pending'
+                  }`}
+                >
+                  Stage 2: Final Order Verification –{' '}
+                  {stage2Status === 'COMPLETED'
+                    ? 'Completed'
+                    : stage2Status === 'FAILED'
+                      ? 'Failed'
+                      : 'Pending'}
+                </div>
+              </div>
+
+              {stage2Message && (
+                <p
+                  className={
+                    stage2Status === 'FAILED'
+                      ? 'verification-msg-error'
+                      : 'verification-msg-success'
+                  }
+                  role="status"
+                >
+                  {stage2Message}
+                </p>
+              )}
+
+              <ul className="cart-preview-items">
+                {cartPreview.items.map(item => (
+                  <li key={item.dish_id}>
+                    <span>
+                      {item.quantity} × {item.name}
+                    </span>
+                    <strong>{formatRupees(item.line_total)}</strong>
+                  </li>
+                ))}
+              </ul>
+
+              {cartPreview.exceeds_budget && (
+                <p className="cart-budget-warning">
+                  Exceeds your saved budget of {formatRupees(cartPreview.budget)}.
+                </p>
+              )}
+              <div className="preview-total-row">
+                <span>Delivery fee</span>
+                <span>{formatRupees(cartPreview.delivery_fee)}</span>
+              </div>
+              <div className="preview-total-row">
+                <span>ETA</span>
+                <span>{cartPreview.eta_minutes} min</span>
+              </div>
+              <div className="preview-total-row">
+                <span>Address</span>
+                <span>{cartPreview.delivery_address}</span>
+              </div>
+              <div className="preview-total-row final-total">
+                <span>Exact total</span>
+                <strong>{formatRupees(cartPreview.total)}</strong>
+              </div>
+
+              {cartPreview.requires_additional_confirmation && (
+                <label className="cart-high-value-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={cartAdditionalConfirmed}
+                    onChange={e => setCartAdditionalConfirmed(e.target.checked)}
+                  />
+                  <span>
+                    I explicitly confirm placing this high-value order of {formatRupees(cartPreview.total)} (above ₹2,000).
+                  </span>
+                </label>
+              )}
+
+              <div className="cart-checkout-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => {
+                    setCartPreview(null)
+                    setStage1Status('idle')
+                    setStage2Status('idle')
+                    setStage2Message('')
+                    setCartAdditionalConfirmed(false)
+                  }}
+                >
+                  Cancel
+                </button>
+                {stage2Status !== 'COMPLETED' && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={stage2Loading}
+                    onClick={() => void handleVerifyFinalOrder()}
+                  >
+                    {stage2Loading ? 'Verifying...' : 'Verify Final Order'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={
+                    placingCartOrder ||
+                    stage1Status !== 'COMPLETED' ||
+                    stage2Status !== 'COMPLETED' ||
+                    (cartPreview.requires_additional_confirmation && !cartAdditionalConfirmed)
+                  }
+                  onClick={() => void handlePlaceCartOrder()}
+                >
+                  {placingCartOrder
+                    ? 'Placing...'
+                    : `Place Order (${formatRupees(cartPreview.total)})`}
+                </button>
+              </div>
+            </div>
           )}
 
         </div>
@@ -2454,11 +2949,35 @@ function App() {
             <strong>{formatRupees(cart.total)}</strong>
           </div>
 
+          {cart.items.length > 0 && !cartPreview && (
+            <button
+              type="button"
+              className="primary-button cart-preview-trigger"
+              disabled={cartPreviewLoading}
+              onClick={() => void handleCartPreview()}
+            >
+              {cartPreviewLoading ? 'Preparing preview...' : 'Preview & checkout'}
+            </button>
+          )}
+
           <p>Prices and totals are provided by Twiggy.</p>
 
         </div>
 
       </aside>
+
+      {modalTab && (
+        <ProfileSettingsModal
+          key={`${user.id}-${modalTab}`}
+          initialTab={modalTab}
+          user={user}
+          appSettings={appSettings}
+          onUpdateAppSettings={updateAppSettings}
+          onUserUpdated={setUser}
+          onLogout={logout}
+          onClose={() => setModalTab(null)}
+        />
+      )}
 
     </div>
   )
