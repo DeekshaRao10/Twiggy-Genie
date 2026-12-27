@@ -32,6 +32,8 @@ class UserResponse(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=150)
+    email: EmailStr | None = None
     diet: Literal["veg", "jain", "eggetarian", "nonveg"] | None = None
     allergens: list[str] | None = None
     city: str | None = None
@@ -143,6 +145,11 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class EvalTokenRequest(BaseModel):

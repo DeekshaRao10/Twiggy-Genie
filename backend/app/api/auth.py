@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from uuid import uuid4
 
 from app.api.schemas import (
+    ChangePasswordRequest,
     RegisterRequest,
     LoginRequest,
     TokenResponse,
@@ -43,9 +44,9 @@ def register(
     data: RegisterRequest,
     db: Session = Depends(get_db)
 ):
-
+    normalized_email = str(data.email).strip().lower()
     existing_user = db.scalar(
-        select(User).where(User.email == data.email)
+        select(User).where(func.lower(User.email) == normalized_email)
     )
 
     if existing_user:
@@ -55,8 +56,8 @@ def register(
         )
 
     user = User(
-        email=data.email,
-        display_name=data.display_name,
+        email=normalized_email,
+        display_name=data.display_name.strip() if data.display_name else None,
         password_hash=hash_password(data.password)
     )
 
@@ -75,9 +76,9 @@ def login(
     data: LoginRequest,
     db: Session = Depends(get_db)
 ):
-
+    normalized_email = str(data.email).strip().lower()
     user = db.scalar(
-        select(User).where(User.email == data.email)
+        select(User).where(func.lower(User.email) == normalized_email)
     )
 
     if (
@@ -106,6 +107,32 @@ def get_me(
     current_user: User = Depends(get_current_user)
 ):
     return current_user
+
+
+@router.post("/change-password", status_code=status.HTTP_200_OK)
+def change_password(
+    data: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if (
+        current_user.password_hash is None
+        or not verify_password(data.current_password, current_user.password_hash)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    if data.current_password == data.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    current_user.password_hash = hash_password(data.new_password)
+    db.commit()
+    return {"message": "Password updated successfully."}
 
 
 @eval_router.post(

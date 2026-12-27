@@ -1,4 +1,4 @@
-const API_BASE = '/api'
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 
 async function request(endpoint, options = {}) {
   const token = sessionStorage.getItem('twiggy_token')
@@ -39,6 +39,18 @@ export const api = {
 
   me: () => request('/auth/me'),
 
+  updateProfile: (profile) =>
+    request('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(profile),
+    }),
+
+  changePassword: (current_password, new_password) =>
+    request('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
   // CONVERSATIONS
   conversations: (userId) =>
     request(`/conversations/user/${userId}`),
@@ -70,8 +82,73 @@ export const api = {
       }),
     }),
 
+  // RESTAURANTS & MENU
+  restaurants: (params = {}) => {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        query.set(key, String(value))
+      }
+    })
+    const qs = query.toString()
+    return request(`/restaurants${qs ? `?${qs}` : ''}`)
+  },
+
+  menu: (restaurantId, budget = null) =>
+    request(
+      `/restaurants/${encodeURIComponent(restaurantId)}/menu${
+        budget !== null && budget !== '' ? `?budget=${encodeURIComponent(budget)}` : ''
+      }`
+    ),
+
   // CART
   cart: () => request('/cart'),
+
+  addToCart: (dishId, quantity = 1) =>
+    request('/cart/items', {
+      method: 'POST',
+      body: JSON.stringify({ dish_id: dishId, quantity }),
+    }),
+
+  removeFromCart: (dishId, quantity = null) =>
+    request(`/cart/items/${encodeURIComponent(dishId)}`, {
+      method: 'DELETE',
+      ...(quantity !== null ? { body: JSON.stringify({ quantity }) } : {}),
+    }),
+
+  // ORDERS
+  previewOrder: () =>
+    request('/orders/preview', {
+      method: 'POST',
+    }),
+
+  confirmAdditionalOrder: (confirmationId, acknowledgedTotal) =>
+    request('/orders/confirm-additional', {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        acknowledged_total: acknowledgedTotal,
+      }),
+    }),
+
+  placeOrder: (confirmationId, additionalConfirmationId = null) =>
+    request('/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        additional_confirmation_id: additionalConfirmationId,
+      }),
+    }),
+
+  orders: () => request('/orders'),
+
+  trackOrder: (orderId) =>
+    request(`/orders/${encodeURIComponent(orderId)}`),
+
+  cancelOrder: (orderId) =>
+    request(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+    }),
 
   // NORMAL CHAT
   chat: (conversationId, message) =>

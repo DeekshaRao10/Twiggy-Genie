@@ -1,11 +1,14 @@
+import logging
 import math
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.models import User
 from app.db.commerce_models import (
     Restaurant,
@@ -19,6 +22,7 @@ from app.db.commerce_models import (
 
 
 CONFIRMATION_TTL_MINUTES = 10
+DISH_SEARCH_BATCH_SIZE = 500
 STATUS_SEQUENCE = [
     "PLACED",
     "ACCEPTED",
@@ -26,6 +30,7 @@ STATUS_SEQUENCE = [
     "OUT_FOR_DELIVERY",
     "DELIVERED",
 ]
+logger = logging.getLogger(__name__)
 
 
 def utc_now():
@@ -252,8 +257,12 @@ def remove_dish_from_cart(
 
 
 def get_user_cart(db: Session, user: User):
-    cart = get_or_create_cart(db, user)
-    db.commit()
+    cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
+    if cart is None:
+        cart = Cart(user_id=user.id)
+        db.add(cart)
+        db.commit()
+        db.refresh(cart)
     return cart
 
 
@@ -268,14 +277,19 @@ def get_cart_items(db: Session, cart: Cart):
 def cart_contents(db: Session, cart: Cart):
     items = []
     total = 0
-    for cart_item in get_cart_items(db, cart):
-        dish = db.get(Dish, cart_item.dish_id)
-        if dish is None:
-            continue
+    rows = db.execute(
+        select(CartItem, Dish, Restaurant)
+        .join(Dish, CartItem.dish_id == Dish.id)
+        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .where(CartItem.cart_id == cart.id)
+        .order_by(CartItem.id)
+    ).all()
+    for cart_item, dish, restaurant in rows:
         line_total = dish.price * cart_item.quantity
         total += line_total
         items.append({
             "dish": dish,
+            "restaurant": restaurant,
             "quantity": cart_item.quantity,
             "line_total": line_total,
         })
@@ -285,12 +299,14 @@ def cart_contents(db: Session, cart: Cart):
 def cart_snapshot(db: Session, cart: Cart):
     items = []
     total = 0
+    rows = db.execute(
+        select(CartItem, Dish)
+        .join(Dish, CartItem.dish_id == Dish.id)
+        .where(CartItem.cart_id == cart.id)
+        .order_by(CartItem.id)
+    ).all()
 
-    for cart_item in get_cart_items(db, cart):
-        dish = db.get(Dish, cart_item.dish_id)
-        if dish is None:
-            continue
-
+    for cart_item, dish in rows:
         line_total = dish.price * cart_item.quantity
         total += line_total
         items.append({
@@ -327,29 +343,110 @@ def search_restaurants(
     if available is not None:
         statement = statement.where(Restaurant.is_open == available)
 
-    restaurants = db.scalars(statement.order_by(Restaurant.rating.desc(), Restaurant.id)).all()
+    restaurant_query_started_at = time.perf_counter()
+    restaurants = db.scalars(
+        statement.order_by(Restaurant.rating.desc(), Restaurant.id)
+    ).all()
+    logger.info(
+        "agent_timing stage=restaurant_search_candidates_db "
+        "duration_ms=%.1f restaurants=%d",
+        (time.perf_counter() - restaurant_query_started_at) * 1000,
+        len(restaurants),
+    )
+
     effective_budget = _effective_budget(user, budget)
     effective_latitude = latitude if latitude is not None else user.latitude
     effective_longitude = longitude if longitude is not None else user.longitude
 
+    restaurant_ids = [restaurant.id for restaurant in restaurants]
+    if not restaurant_ids:
+        return []
+
+    user_allergens = {
+        normalize_allergen(item)
+        for item in (user.allergens or [])
+        if normalize_allergen(item)
+    }
+    user_diet = (user.diet or "veg").lower()
+    requested_diet_lower = (diet or "").lower() or None
+
+    compatible_prep_by_restaurant: dict[str, int] = {}
+    scanned_dishes = 0
+    dish_scan_started_at = time.perf_counter()
+
+    for batch_start in range(
+        0,
+        len(restaurant_ids),
+        DISH_SEARCH_BATCH_SIZE,
+    ):
+        restaurant_batch = restaurant_ids[
+            batch_start:batch_start + DISH_SEARCH_BATCH_SIZE
+        ]
+        dish_stmt = select(
+            Dish.restaurant_id,
+            Dish.prep_minutes,
+            Dish.allergens,
+            Dish.veg_type,
+            Dish.jain_friendly,
+        ).where(
+            Dish.restaurant_id.in_(restaurant_batch)
+        )
+
+        if effective_budget is not None:
+            dish_stmt = dish_stmt.where(Dish.price <= effective_budget)
+
+        if user_diet == "jain" or requested_diet_lower == "jain":
+            dish_stmt = dish_stmt.where(
+                func.lower(Dish.veg_type) == "veg",
+                Dish.jain_friendly.is_(True),
+            )
+        elif user_diet == "veg" or requested_diet_lower == "veg":
+            dish_stmt = dish_stmt.where(
+                func.lower(Dish.veg_type) == "veg"
+            )
+        elif user_diet == "eggetarian" or requested_diet_lower == "eggetarian":
+            dish_stmt = dish_stmt.where(
+                func.lower(Dish.veg_type).in_(["veg", "egg"])
+            )
+
+        dishes = db.execute(dish_stmt).yield_per(DISH_SEARCH_BATCH_SIZE)
+
+        for restaurant_id, prep_minutes, allergens, veg_type, jain_friendly in dishes:
+            scanned_dishes += 1
+            veg_lower = (veg_type or "").lower()
+            if user_diet == "nonveg" and veg_lower not in {"veg", "egg", "nonveg"}:
+                continue
+            if requested_diet_lower == "nonveg" and veg_lower not in {"veg", "egg", "nonveg"}:
+                continue
+            if user_allergens:
+                dish_allergens = {
+                    normalize_allergen(item)
+                    for item in (allergens or [])
+                    if normalize_allergen(item)
+                }
+                if user_allergens & dish_allergens:
+                    continue
+
+            current_prep = compatible_prep_by_restaurant.get(restaurant_id)
+            if current_prep is None or prep_minutes < current_prep:
+                compatible_prep_by_restaurant[restaurant_id] = prep_minutes
+
+    logger.info(
+        "agent_timing stage=restaurant_search_dishes_db "
+        "duration_ms=%.1f dishes=%d matches=%d",
+        (time.perf_counter() - dish_scan_started_at) * 1000,
+        scanned_dishes,
+        len(compatible_prep_by_restaurant),
+    )
+
     results = []
     for restaurant in restaurants:
-        dishes = db.scalars(
-            select(Dish).where(Dish.restaurant_id == restaurant.id)
-        ).all()
-
-        compatible = [
-            dish for dish in dishes
-            if dish_matches_profile(dish, user, requested_diet=diet)
-            and (
-                effective_budget is None
-                or dish.price <= effective_budget
-            )
-        ]
-        if not compatible:
+        prep_minutes = compatible_prep_by_restaurant.get(
+            restaurant.id
+        )
+        if prep_minutes is None:
             continue
 
-        prep_minutes = min(dish.prep_minutes for dish in compatible)
         eta_minutes = calculate_eta(
             restaurant,
             prep_minutes,
@@ -378,19 +475,27 @@ def preview_order(db: Session, user: User):
             detail="Cart is empty.",
         )
 
-    restaurant_ids = set()
-    max_prep = 0
+    dish_ids = [item["dish_id"] for item in items]
+    dish_rows = db.execute(
+        select(Dish, Restaurant)
+        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .where(Dish.id.in_(dish_ids))
+    ).all()
+    dish_map = {dish.id: (dish, restaurant) for dish, restaurant in dish_rows}
+
+    restaurants_by_id: dict[str, Restaurant] = {}
+    prep_by_restaurant: dict[str, int] = {}
     for item in items:
-        dish = db.get(Dish, item["dish_id"])
-        if dish is None:
+        entry = dish_map.get(item["dish_id"])
+        if entry is None:
             raise HTTPException(status_code=404, detail="Dish not found.")
+        dish, restaurant = entry
         if not dish_matches_profile(dish, user):
             raise HTTPException(
                 status_code=400,
                 detail="Cart conflicts with your diet or allergen profile.",
             )
 
-        restaurant = db.get(Restaurant, dish.restaurant_id)
         if restaurant is None:
             raise HTTPException(status_code=404, detail="Restaurant not found.")
         if not restaurant.is_open:
@@ -399,8 +504,10 @@ def preview_order(db: Session, user: User):
                 detail=f"Restaurant {restaurant.id} is closed.",
             )
 
-        restaurant_ids.add(restaurant.id)
-        max_prep = max(max_prep, dish.prep_minutes)
+        restaurants_by_id[restaurant.id] = restaurant
+        current_prep = prep_by_restaurant.get(restaurant.id, 0)
+        if dish.prep_minutes > current_prep:
+            prep_by_restaurant[restaurant.id] = dish.prep_minutes
 
     if not user.delivery_address:
         raise HTTPException(
@@ -408,23 +515,15 @@ def preview_order(db: Session, user: User):
             detail="A delivery address is required before previewing an order.",
         )
 
-    eta_values = []
-    for restaurant_id in restaurant_ids:
-        restaurant = db.get(Restaurant, restaurant_id)
-        restaurant_prep = max(
-            dish.prep_minutes
-            for item in items
-            if (dish := db.get(Dish, item["dish_id"])) is not None
-            and dish.restaurant_id == restaurant_id
+    eta_values = [
+        calculate_eta(
+            restaurant,
+            prep_by_restaurant[restaurant_id],
+            user.latitude,
+            user.longitude,
         )
-        eta_values.append(
-            calculate_eta(
-                restaurant,
-                restaurant_prep,
-                user.latitude,
-                user.longitude,
-            )
-        )
+        for restaurant_id, restaurant in restaurants_by_id.items()
+    ]
 
     eta_minutes = max(eta_values)
     delivery_snapshot = {
@@ -715,6 +814,47 @@ def place_order(
     return order
 
 
+def sync_simulated_order_statuses(
+    db: Session,
+    user_id: uuid.UUID | None = None,
+    step_seconds: float | None = None,
+) -> int:
+    effective_step = (
+        settings.ORDER_SIMULATOR_STEP_SECONDS
+        if step_seconds is None
+        else step_seconds
+    )
+    if effective_step <= 0:
+        return 0
+
+    active_statuses = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY")
+    statement = select(Order).where(Order.status.in_(active_statuses))
+    if user_id is not None:
+        statement = statement.where(Order.user_id == user_id)
+
+    active_orders = db.scalars(statement).all()
+    if not active_orders:
+        return 0
+
+    now = utc_now()
+    updated_count = 0
+    for order in active_orders:
+        current_index = STATUS_SEQUENCE.index(order.status)
+        elapsed = max(0.0, (now - as_utc(order.created_at)).total_seconds())
+        target_index = min(
+            len(STATUS_SEQUENCE) - 1,
+            int(elapsed // effective_step),
+        )
+        if target_index > current_index:
+            order.status = STATUS_SEQUENCE[target_index]
+            updated_count += 1
+
+    if updated_count > 0:
+        db.commit()
+
+    return updated_count
+
+
 def get_owned_order(db: Session, user: User, order_id: uuid.UUID):
     order = db.get(Order, order_id)
     if order is None or order.user_id != user.id:
@@ -722,7 +862,53 @@ def get_owned_order(db: Session, user: User, order_id: uuid.UUID):
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Order not found.",
         )
+    if order.status in {"PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"}:
+        sync_simulated_order_statuses(db, user_id=user.id)
+        db.refresh(order)
     return order
+
+
+def list_user_orders(db: Session, user: User):
+    sync_simulated_order_statuses(db, user_id=user.id)
+    orders = db.scalars(
+        select(Order)
+        .where(Order.user_id == user.id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+    ).all()
+    if not orders:
+        return []
+
+    order_ids = [order.id for order in orders]
+    all_items = db.scalars(
+        select(OrderItem)
+        .where(OrderItem.order_id.in_(order_ids))
+        .order_by(OrderItem.id)
+    ).all()
+    items_by_order: dict[uuid.UUID, list[OrderItem]] = {}
+    for item in all_items:
+        items_by_order.setdefault(item.order_id, []).append(item)
+
+    return [
+        {
+            "id": order.id,
+            "status": order.status,
+            "total": order.total,
+            "delivery_address": order.delivery_address,
+            "eta_minutes": order.eta_minutes,
+            "created_at": order.created_at,
+            "items": [
+                {
+                    "dish_id": item.dish_id,
+                    "dish_name": item.dish_name,
+                    "quantity": item.quantity,
+                    "unit_price": item.unit_price,
+                    "line_total": item.unit_price * item.quantity,
+                }
+                for item in items_by_order.get(order.id, [])
+            ],
+        }
+        for order in orders
+    ]
 
 
 def order_details(db: Session, order: Order):

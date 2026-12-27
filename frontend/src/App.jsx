@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Plus, MessageSquare, Search, Settings, Menu,
@@ -26,17 +26,42 @@ const TOOL_ACTIVITY_LABELS = new Map([
   ['Processing the order you confirmed...', 'Placing order'],
 ])
 
+const ACTIVITY_PATTERN = new RegExp(
+  `(${[...TOOL_ACTIVITY_LABELS.keys()].map(value =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  ).join('|')})`,
+  'g'
+)
+
+const SUGGESTIONS = [
+  {
+    icon: Search,
+    title: 'Find restaurants',
+    text: 'Browse options around your city',
+    prompt: 'Find restaurants in my city',
+  },
+  {
+    icon: Leaf,
+    title: 'Find a meal',
+    text: 'Get ideas that match your preferences',
+    prompt: 'Help me find a meal that matches my preferences',
+  },
+  {
+    icon: MessageSquare,
+    title: 'Explore a menu',
+    text: 'See dishes and their details',
+    prompt: 'Show me restaurant menus',
+  },
+  {
+    icon: ShoppingBasket,
+    title: 'Check my cart',
+    text: 'Review items and the current total',
+    prompt: 'Show my cart',
+  },
+]
+
 function renderAssistantText(text) {
-  const activityMessages = [...TOOL_ACTIVITY_LABELS.keys()]
-
-  const activityPattern = new RegExp(
-    `(${activityMessages.map(value =>
-      value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    ).join('|')})`,
-    'g'
-  )
-
-  return text.split(activityPattern).map((part, index) => {
+  return text.split(ACTIVITY_PATTERN).map((part, index) => {
     const label = TOOL_ACTIVITY_LABELS.get(part)
 
     return label
@@ -44,6 +69,243 @@ function renderAssistantText(text) {
       : part
   })
 }
+
+const MessageRow = memo(function MessageRow({
+  item,
+  index,
+  isLast,
+  isSpeaking,
+  actionsDisabled,
+  onCopy,
+  onToggleSpeech,
+  onStartEdit,
+  onRegenerate,
+  onConfirmOrder,
+}) {
+  const preview = useMemo(
+    () => (item.sender === 'assistant' ? parseOrderPreview(item.text) : null),
+    [item.sender, item.text]
+  )
+
+  const additionalConfirmation = useMemo(
+    () => (item.sender === 'assistant' ? parseAdditionalConfirmation(item.text) : null),
+    [item.sender, item.text]
+  )
+
+  const canConfirm = isLast && !item.streaming && !actionsDisabled
+
+  const toolFailure =
+    /I (?:could not|cannot) (?:access|place|verify)|operation could not be completed/i
+      .test(item.text)
+
+  return (
+    <div
+      className={`message-row ${
+        item.sender === 'user'
+          ? 'user-message-row'
+          : 'assistant-message-row'
+      }`}
+    >
+
+      <div
+        className={`message-avatar ${
+          item.sender === 'user'
+            ? 'user-avatar'
+            : 'genie-avatar'
+        }`}
+      >
+        {item.sender === 'user'
+          ? <User size={17} />
+          : <Leaf size={17} />}
+      </div>
+
+      <div className="message-content">
+
+        <span className="message-author">
+          {item.sender === 'user'
+            ? 'You'
+            : 'Twiggy'}
+        </span>
+
+        {preview ? (
+          <>
+            {preview.before && (
+              <p>{renderAssistantText(preview.before)}</p>
+            )}
+
+            <section
+              className="order-preview-card"
+              aria-label="Order preview"
+            >
+              <h3>Order preview</h3>
+
+              <ul>
+                {preview.items.map((orderItem, itemIndex) => (
+                  <li key={`${orderItem.name}-${itemIndex}`}>
+                    <span>
+                      {orderItem.quantity} × {orderItem.name}
+                    </span>
+
+                    <strong>
+                      {formatRupees(orderItem.subtotal)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="preview-total-row">
+                <span>Delivery fee</span>
+
+                <span>
+                  {preview.deliveryFee === undefined
+                    ? 'Not itemized'
+                    : formatRupees(preview.deliveryFee)}
+                </span>
+              </div>
+
+              <div className="preview-total-row final-total">
+                <span>Final total</span>
+                <strong>{formatRupees(preview.total)}</strong>
+              </div>
+
+              {preview.eta && (
+                <p className="preview-detail">
+                  Estimated delivery: {preview.eta}
+                </p>
+              )}
+
+              {preview.address && (
+                <p className="preview-detail">
+                  Delivering to: {preview.address}
+                </p>
+              )}
+            </section>
+
+            {preview.after && (
+              <p>{renderAssistantText(preview.after)}</p>
+            )}
+
+            {item.streaming && (
+              <span className="streaming-cursor">▍</span>
+            )}
+
+            {canConfirm && (
+              <button
+                type="button"
+                className="order-confirm-button"
+                onClick={() => onConfirmOrder('Yes, place the order.')}
+              >
+                Confirm this order · {formatRupees(preview.total)}
+              </button>
+            )}
+          </>
+        ) : (
+          <p className={toolFailure ? 'tool-failure' : ''}>
+            {item.sender === 'assistant'
+              ? renderAssistantText(item.text)
+              : item.text}
+
+            {item.streaming && (
+              <span className="streaming-cursor">▍</span>
+            )}
+          </p>
+        )}
+
+        {!preview && additionalConfirmation && canConfirm && (
+          <div className="additional-confirmation">
+
+            <span>
+              Additional confirmation required for orders above ₹2,000.
+            </span>
+
+            <button
+              type="button"
+              className="order-confirm-button"
+              onClick={() => onConfirmOrder('Yes.')}
+            >
+              Confirm {formatRupees(additionalConfirmation.total)}
+            </button>
+
+          </div>
+        )}
+
+        {/* MESSAGE ACTIONS */}
+        {!item.streaming && (
+          <div className="message-actions">
+
+            <button
+              type="button"
+              className="message-action-button"
+              title="Copy message"
+              aria-label="Copy message"
+              onClick={() => onCopy(item.text)}
+            >
+              <Copy size={14} />
+            </button>
+
+            {item.sender === 'assistant' &&
+              item.text.trim() && (
+                <button
+                  type="button"
+                  className={`message-action-button speaker-button ${
+                    isSpeaking
+                      ? 'speaker-button-active'
+                      : ''
+                  }`}
+                  title={
+                    isSpeaking
+                      ? 'Stop reading response'
+                      : 'Read response aloud'
+                  }
+                  aria-label={
+                    isSpeaking
+                      ? 'Stop reading response'
+                      : 'Read response aloud'
+                  }
+                  aria-pressed={isSpeaking}
+                  onClick={() => onToggleSpeech(item)}
+                >
+                  {isSpeaking
+                    ? <VolumeX size={14} />
+                    : <Volume2 size={14} />}
+                </button>
+              )}
+
+            {item.sender === 'user' && (
+              <button
+                type="button"
+                className="message-action-button"
+                title="Edit message"
+                aria-label="Edit message"
+                disabled={actionsDisabled}
+                onClick={() => onStartEdit(item)}
+              >
+                <Pencil size={14} />
+              </button>
+            )}
+
+            {item.sender === 'assistant' &&
+              isLast && (
+                <button
+                  type="button"
+                  className="message-action-button"
+                  title="Regenerate response"
+                  aria-label="Regenerate response"
+                  disabled={actionsDisabled}
+                  onClick={() => onRegenerate(index)}
+                >
+                  <RefreshCw size={14} />
+                </button>
+              )}
+
+          </div>
+        )}
+
+      </div>
+
+    </div>
+  )
+})
 
 function parseOrderPreview(text) {
   const match = /Order preview:\r?\n([\s\S]*?)Reply [“"]yes, place the order[”"] to confirm\./.exec(text)
@@ -198,15 +460,23 @@ function App() {
   }
 
   function updateDraft(value) {
-    draftsRef.current[currentDraftKey()] = value
+    const draftKey = currentDraftKey()
+    draftsRef.current[draftKey] = value
     setMessage(value)
+
+    // Keep active voice dictation anchored to manual edits so subsequent
+    // speech events append instead of overwriting or restoring deleted text.
+    if (voiceActiveRef.current && voiceDraftKeyRef.current === draftKey) {
+      voiceBaseDraftRef.current = value
+      voiceFinalTranscriptRef.current = ''
+    }
   }
 
   // Update the draft that started recording.
   function updateVoiceDraft(value) {
     const draftKey = voiceDraftKeyRef.current
 
-    if (!draftKey) return
+    if (!draftKey || !voiceActiveRef.current) return
 
     draftsRef.current[draftKey] = value
 
@@ -215,18 +485,24 @@ function App() {
     }
   }
 
+  // Prepare assistant text for natural text-to-speech playback.
+  function formatSpeechText(text) {
+    let cleaned = text
+    for (const activityText of TOOL_ACTIVITY_LABELS.keys()) {
+      cleaned = cleaned.split(activityText).join(' ')
+    }
+    return cleaned.replace(/\s+/g, ' ').trim()
+  }
+
   // Stop any speech currently being played by the page.
   function stopSpeechPlayback() {
-    const utterance = speechUtteranceRef.current
     speechUtteranceRef.current = null
 
     if (typeof window.speechSynthesis?.cancel === 'function') {
       window.speechSynthesis.cancel()
     }
 
-    if (utterance) {
-      setSpeakingMessageId(null)
-    }
+    setSpeakingMessageId(null)
   }
 
   // Read an assistant response aloud, or stop it if it is already speaking.
@@ -248,11 +524,16 @@ function App() {
       return
     }
 
-    stopVoiceInput()
+    const speechText = formatSpeechText(item.text)
+    if (!speechText) {
+      return
+    }
+
+    stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
     setVoiceError('')
 
-    const utterance = new SpeechSynthesisUtterance(item.text)
+    const utterance = new SpeechSynthesisUtterance(speechText)
     const preferredLanguage = navigator.language?.toLowerCase()
     let availableVoices = []
 
@@ -330,7 +611,11 @@ function App() {
 
     if (recognition) {
       try {
-        recognition.stop()
+        if (discardTranscript && typeof recognition.abort === 'function') {
+          recognition.abort()
+        } else {
+          recognition.stop()
+        }
       } catch {
         // Recognition may already have stopped.
       }
@@ -338,7 +623,7 @@ function App() {
   }
 
   // Start voice input.
-  function startVoiceInput() {
+  async function startVoiceInput() {
     const SpeechRecognition =
       window.SpeechRecognition ||
       window.webkitSpeechRecognition
@@ -346,6 +631,13 @@ function App() {
     if (!SpeechRecognition) {
       setVoiceError(
         'Voice input is not supported in this browser. Please try Chrome or Edge.'
+      )
+      return
+    }
+
+    if (window.isSecureContext === false) {
+      setVoiceError(
+        'Voice input requires HTTPS or localhost.'
       )
       return
     }
@@ -359,6 +651,32 @@ function App() {
     }
 
     if (voiceActiveRef.current || recognitionRef.current) return
+
+    if (navigator.permissions?.query) {
+      try {
+        const permissionStatus = await navigator.permissions.query({
+          name: 'microphone',
+        })
+        if (permissionStatus.state === 'denied') {
+          setVoiceError(
+            'Microphone permission was denied. Please allow microphone access in your browser settings.'
+          )
+          return
+        }
+      } catch {
+        // Some browsers do not support querying microphone permissions.
+      }
+    }
+
+    if (
+      requestInFlightRef.current !== null ||
+      historyLoading ||
+      editingMessageId ||
+      voiceActiveRef.current ||
+      recognitionRef.current
+    ) {
+      return
+    }
 
     stopSpeechPlayback()
     setVoiceError('')
@@ -374,14 +692,15 @@ function App() {
     }
 
     const voiceSessionId = ++voiceSessionSequenceRef.current
+    const draftKey = currentDraftKey()
 
     recognition.lang = 'en-IN'
     recognition.continuous = true
     recognition.interimResults = true
     recognition.maxAlternatives = 1
 
-    voiceDraftKeyRef.current = currentDraftKey()
-    voiceBaseDraftRef.current = message.trim()
+    voiceDraftKeyRef.current = draftKey
+    voiceBaseDraftRef.current = (draftsRef.current[draftKey] ?? message).trim()
     voiceFinalTranscriptRef.current = ''
 
     recognition.onstart = () => {
@@ -400,7 +719,8 @@ function App() {
     recognition.onresult = event => {
       if (
         voiceSessionSequenceRef.current !== voiceSessionId ||
-        recognitionRef.current !== recognition
+        recognitionRef.current !== recognition ||
+        !voiceActiveRef.current
       ) {
         return
       }
@@ -426,13 +746,18 @@ function App() {
 
       voiceFinalTranscriptRef.current += finalTranscript
 
-      const combinedText = [
-        voiceBaseDraftRef.current,
+      const speechSuffix = [
         voiceFinalTranscriptRef.current.trim(),
         interimTranscript.trim(),
       ]
         .filter(Boolean)
         .join(' ')
+
+      const combinedText = speechSuffix
+        ? [voiceBaseDraftRef.current.trimEnd(), speechSuffix]
+            .filter(Boolean)
+            .join(' ')
+        : voiceBaseDraftRef.current
 
       updateVoiceDraft(combinedText)
     }
@@ -444,14 +769,26 @@ function App() {
         event.error === 'not-allowed' ||
         event.error === 'service-not-allowed'
       ) {
+        voiceActiveRef.current = false
+        recognitionRef.current = null
+        voiceDraftKeyRef.current = ''
+        setIsListening(false)
         setVoiceError(
           'Microphone permission was denied. Please allow microphone access in your browser settings.'
         )
       } else if (event.error === 'audio-capture') {
+        voiceActiveRef.current = false
+        recognitionRef.current = null
+        voiceDraftKeyRef.current = ''
+        setIsListening(false)
         setVoiceError(
           'No microphone was detected. Please check your microphone connection.'
         )
       } else if (event.error === 'network') {
+        voiceActiveRef.current = false
+        recognitionRef.current = null
+        voiceDraftKeyRef.current = ''
+        setIsListening(false)
         setVoiceError(
           'Voice recognition needs a network connection. Please try again.'
         )
@@ -459,6 +796,10 @@ function App() {
         event.error !== 'aborted' &&
         event.error !== 'no-speech'
       ) {
+        voiceActiveRef.current = false
+        recognitionRef.current = null
+        voiceDraftKeyRef.current = ''
+        setIsListening(false)
         setVoiceError(`Voice input error: ${event.error}`)
       }
     }
@@ -471,20 +812,21 @@ function App() {
         return
       }
 
-      voiceActiveRef.current = false
-      setIsListening(false)
-
-      const finalText = [
-        voiceBaseDraftRef.current,
-        voiceFinalTranscriptRef.current.trim(),
-      ]
-        .filter(Boolean)
-        .join(' ')
+      const appendedFinal = voiceFinalTranscriptRef.current.trim()
+      const finalText = appendedFinal
+        ? [voiceBaseDraftRef.current.trimEnd(), appendedFinal]
+            .filter(Boolean)
+            .join(' ')
+        : voiceBaseDraftRef.current
 
       updateVoiceDraft(finalText)
 
+      voiceActiveRef.current = false
+      setIsListening(false)
       recognitionRef.current = null
       voiceDraftKeyRef.current = ''
+      voiceBaseDraftRef.current = ''
+      voiceFinalTranscriptRef.current = ''
     }
 
     recognitionRef.current = recognition
@@ -496,6 +838,9 @@ function App() {
         setVoiceError('Unable to start voice input. Please try again.')
         recognitionRef.current = null
         voiceActiveRef.current = false
+        voiceDraftKeyRef.current = ''
+        voiceBaseDraftRef.current = ''
+        voiceFinalTranscriptRef.current = ''
         setIsListening(false)
       }
     }
@@ -503,10 +848,11 @@ function App() {
 
   // Toggle voice input.
   function toggleVoiceInput() {
-    if (voiceActiveRef.current) {
-      stopVoiceInput()
+    if (voiceActiveRef.current || recognitionRef.current) {
+      stopVoiceInput({ discardTranscript: true })
+    stopSpeechPlayback()
     } else {
-      startVoiceInput()
+      void startVoiceInput()
     }
   }
 
@@ -610,7 +956,7 @@ function App() {
       return
     }
 
-    stopVoiceInput()
+    stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
 
     setEditingMessageId(item.id)
@@ -726,16 +1072,17 @@ function App() {
   }, [user, loadConversations, loadCart])
 
   // Automatic scroll.
+  const isStreamingMessage = Boolean(messages[messages.length - 1]?.streaming)
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: isStreamingMessage ? 'auto' : 'smooth',
       block: 'end',
     })
-  }, [messages, loading])
+  }, [messages, loading, isStreamingMessage])
 
   // Load old messages.
   const selectConversation = useCallback(async conversation => {
-    stopVoiceInput()
+    stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
 
     const selectionSequence = ++selectionSequenceRef.current
@@ -792,7 +1139,7 @@ function App() {
 
   // New chat.
   function startNewChat() {
-    stopVoiceInput()
+    stopVoiceInput({ discardTranscript: true })
     stopSpeechPlayback()
 
     const wasConversationSelected =
@@ -1201,7 +1548,8 @@ function App() {
       return
     }
 
-    stopVoiceInput()
+    stopVoiceInput({ discardTranscript: true })
+    stopSpeechPlayback()
 
     const sourceId = conversationIdRef.current
 
@@ -1420,38 +1768,50 @@ function App() {
     setCartOpen(false)
   }
 
-  // Suggestions.
-  const suggestions = [
-    {
-      icon: Search,
-      title: 'Find restaurants',
-      text: 'Browse options around your city',
-      prompt: 'Find restaurants in my city',
-    },
-    {
-      icon: Leaf,
-      title: 'Find a meal',
-      text: 'Get ideas that match your preferences',
-      prompt: 'Help me find a meal that matches my preferences',
-    },
-    {
-      icon: MessageSquare,
-      title: 'Explore a menu',
-      text: 'See dishes and their details',
-      prompt: 'Show me restaurant menus',
-    },
-    {
-      icon: ShoppingBasket,
-      title: 'Check my cart',
-      text: 'Review items and the current total',
-      prompt: 'Show my cart',
-    },
-  ]
-
-  const cartItemCount = cart.items.reduce(
-    (count, item) => count + item.quantity,
-    0
+  const cartItemCount = useMemo(
+    () => cart.items.reduce(
+      (count, item) => count + item.quantity,
+      0
+    ),
+    [cart.items]
   )
+
+  const submitMessageRef = useRef(submitMessage)
+  const toggleSpeechPlaybackRef = useRef(toggleSpeechPlayback)
+  const startEditingMessageRef = useRef(startEditingMessage)
+  const regenerateMessageRef = useRef(regenerateMessage)
+  const copyMessageRef = useRef(copyMessage)
+
+  useEffect(() => {
+    submitMessageRef.current = submitMessage
+    toggleSpeechPlaybackRef.current = toggleSpeechPlayback
+    startEditingMessageRef.current = startEditingMessage
+    regenerateMessageRef.current = regenerateMessage
+    copyMessageRef.current = copyMessage
+  })
+
+  const handleConfirmOrder = useCallback(text => {
+    void submitMessageRef.current(text)
+  }, [])
+
+  const handleToggleSpeech = useCallback(item => {
+    toggleSpeechPlaybackRef.current(item)
+  }, [])
+
+  const handleStartEdit = useCallback(item => {
+    startEditingMessageRef.current(item)
+  }, [])
+
+  const handleRegenerate = useCallback(index => {
+    void regenerateMessageRef.current(index)
+  }, [])
+
+  const handleCopyMessage = useCallback(text => {
+    void copyMessageRef.current(text)
+  }, [])
+
+  const messageActionsDisabled =
+    loading || historyLoading || activeRequest !== null
 
   // Loading screen.
   if (checking) {
@@ -1704,7 +2064,7 @@ function App() {
 
               <div className="suggestion-grid">
 
-                {suggestions.map(item => (
+                {SUGGESTIONS.map(item => (
                   <button
                     className="suggestion-card"
                     key={item.title}
@@ -1735,244 +2095,21 @@ function App() {
             /* CHAT MESSAGES */
             <div className="messages-area">
 
-              {messages.map((item, index) => {
-                const preview = item.sender === 'assistant'
-                  ? parseOrderPreview(item.text)
-                  : null
-
-                const additionalConfirmation = item.sender === 'assistant'
-                  ? parseAdditionalConfirmation(item.text)
-                  : null
-
-                const canConfirm = (
-                  index === messages.length - 1 &&
-                  !item.streaming &&
-                  !activeRequest &&
-                  !historyLoading
-                )
-
-                const toolFailure = (
-                  /I (?:could not|cannot) (?:access|place|verify)|operation could not be completed/i
-                    .test(item.text)
-                )
-
-                return (
-                  <div
-                    className={`message-row ${
-                      item.sender === 'user'
-                        ? 'user-message-row'
-                        : 'assistant-message-row'
-                    }`}
-                    key={item.id}
-                  >
-
-                    <div
-                      className={`message-avatar ${
-                        item.sender === 'user'
-                          ? 'user-avatar'
-                          : 'genie-avatar'
-                      }`}
-                    >
-                      {item.sender === 'user'
-                        ? <User size={17} />
-                        : <Leaf size={17} />}
-                    </div>
-
-                    <div className="message-content">
-
-                      <span className="message-author">
-                        {item.sender === 'user'
-                          ? 'You'
-                          : 'Twiggy'}
-                      </span>
-
-                      {preview ? (
-                        <>
-                          {preview.before && (
-                            <p>{renderAssistantText(preview.before)}</p>
-                          )}
-
-                          <section
-                            className="order-preview-card"
-                            aria-label="Order preview"
-                          >
-                            <h3>Order preview</h3>
-
-                            <ul>
-                              {preview.items.map((orderItem, itemIndex) => (
-                                <li key={`${orderItem.name}-${itemIndex}`}>
-                                  <span>
-                                    {orderItem.quantity} × {orderItem.name}
-                                  </span>
-
-                                  <strong>
-                                    {formatRupees(orderItem.subtotal)}
-                                  </strong>
-                                </li>
-                              ))}
-                            </ul>
-
-                            <div className="preview-total-row">
-                              <span>Delivery fee</span>
-
-                              <span>
-                                {preview.deliveryFee === undefined
-                                  ? 'Not itemized'
-                                  : formatRupees(preview.deliveryFee)}
-                              </span>
-                            </div>
-
-                            <div className="preview-total-row final-total">
-                              <span>Final total</span>
-                              <strong>{formatRupees(preview.total)}</strong>
-                            </div>
-
-                            {preview.eta && (
-                              <p className="preview-detail">
-                                Estimated delivery: {preview.eta}
-                              </p>
-                            )}
-
-                            {preview.address && (
-                              <p className="preview-detail">
-                                Delivering to: {preview.address}
-                              </p>
-                            )}
-                          </section>
-
-                          {preview.after && (
-                            <p>{renderAssistantText(preview.after)}</p>
-                          )}
-
-                          {item.streaming && (
-                            <span className="streaming-cursor">▍</span>
-                          )}
-
-                          {canConfirm && (
-                            <button
-                              type="button"
-                              className="order-confirm-button"
-                              onClick={() => submitMessage('Yes, place the order.')}
-                            >
-                              Confirm this order · {formatRupees(preview.total)}
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <p className={toolFailure ? 'tool-failure' : ''}>
-                          {item.sender === 'assistant'
-                            ? renderAssistantText(item.text)
-                            : item.text}
-
-                          {item.streaming && (
-                            <span className="streaming-cursor">▍</span>
-                          )}
-                        </p>
-                      )}
-
-                      {!preview && additionalConfirmation && canConfirm && (
-                        <div className="additional-confirmation">
-
-                          <span>
-                            Additional confirmation required for orders above ₹2,000.
-                          </span>
-
-                          <button
-                            type="button"
-                            className="order-confirm-button"
-                            onClick={() => submitMessage('Yes.')}
-                          >
-                            Confirm {formatRupees(additionalConfirmation.total)}
-                          </button>
-
-                        </div>
-                      )}
-
-                      {/* MESSAGE ACTIONS */}
-                      {!item.streaming && (
-                        <div className="message-actions">
-
-                          <button
-                            type="button"
-                            className="message-action-button"
-                            title="Copy message"
-                            aria-label="Copy message"
-                            onClick={() => copyMessage(item.text)}
-                          >
-                            <Copy size={14} />
-                          </button>
-
-                          {item.sender === 'assistant' &&
-                            item.text.trim() && (
-                              <button
-                                type="button"
-                                className={`message-action-button speaker-button ${
-                                  speakingMessageId === item.id
-                                    ? 'speaker-button-active'
-                                    : ''
-                                }`}
-                                title={
-                                  speakingMessageId === item.id
-                                    ? 'Stop reading response'
-                                    : 'Read response aloud'
-                                }
-                                aria-label={
-                                  speakingMessageId === item.id
-                                    ? 'Stop reading response'
-                                    : 'Read response aloud'
-                                }
-                                aria-pressed={speakingMessageId === item.id}
-                                onClick={() => toggleSpeechPlayback(item)}
-                              >
-                                {speakingMessageId === item.id
-                                  ? <VolumeX size={14} />
-                                  : <Volume2 size={14} />}
-                              </button>
-                            )}
-
-                          {item.sender === 'user' && (
-                            <button
-                              type="button"
-                              className="message-action-button"
-                              title="Edit message"
-                              aria-label="Edit message"
-                              disabled={
-                                loading ||
-                                historyLoading ||
-                                activeRequest !== null
-                              }
-                              onClick={() => startEditingMessage(item)}
-                            >
-                              <Pencil size={14} />
-                            </button>
-                          )}
-
-                          {item.sender === 'assistant' &&
-                            index === messages.length - 1 && (
-                              <button
-                                type="button"
-                                className="message-action-button"
-                                title="Regenerate response"
-                                aria-label="Regenerate response"
-                                disabled={
-                                  loading ||
-                                  historyLoading ||
-                                  activeRequest !== null
-                                }
-                                onClick={() => regenerateMessage(index)}
-                              >
-                                <RefreshCw size={14} />
-                              </button>
-                            )}
-
-                        </div>
-                      )}
-
-                    </div>
-
-                  </div>
-                )
-              })}
+              {messages.map((item, index) => (
+                <MessageRow
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  isLast={index === messages.length - 1}
+                  isSpeaking={speakingMessageId === item.id}
+                  actionsDisabled={messageActionsDisabled}
+                  onCopy={handleCopyMessage}
+                  onToggleSpeech={handleToggleSpeech}
+                  onStartEdit={handleStartEdit}
+                  onRegenerate={handleRegenerate}
+                  onConfirmOrder={handleConfirmOrder}
+                />
+              ))}
 
               {/* THINKING INDICATOR */}
               {loading && messages.every(
@@ -2173,7 +2310,7 @@ function App() {
 
             {/* VOICE STATUS */}
             {isListening && (
-              <p className="voice-status" role="status">
+              <p className="voice-status" role="status" aria-live="polite">
                 <span className="voice-pulse"></span>
                 Listening... Speak to Twiggy.
                 <button

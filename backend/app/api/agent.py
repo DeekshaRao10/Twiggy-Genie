@@ -1,3 +1,5 @@
+import logging
+import time
 from uuid import UUID
 
 from fastapi import (
@@ -20,6 +22,7 @@ from app.core.dependencies import get_current_user, oauth2_scheme
 
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
+logger = logging.getLogger(__name__)
 
 MAX_FILES = 5
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -104,7 +107,18 @@ async def chat_with_agent(
     access_token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
+    request_started_at = time.perf_counter()
+    logger.info(
+        "agent_timing stage=api_request_start endpoint=chat"
+    )
+
+    conversation_lookup_started_at = time.perf_counter()
     conversation = db.get(Conversation, request.conversation_id)
+    logger.info(
+        "agent_timing stage=api_conversation_db "
+        "duration_ms=%.1f",
+        (time.perf_counter() - conversation_lookup_started_at) * 1000,
+    )
 
     if conversation is None or conversation.user_id != current_user.id:
         raise HTTPException(
@@ -112,13 +126,17 @@ async def chat_with_agent(
             detail="Conversation not found.",
         )
 
+    db.close()
+    request_status = "error"
     try:
         response = await agent_service.process_message(
             message=request.message,
             conversation_id=request.conversation_id,
             access_token=access_token,
+            verified_user_id=current_user.id,
         )
 
+        request_status = "complete"
         return AgentChatResponse(
             conversation_id=request.conversation_id,
             user_message=request.message,
@@ -139,6 +157,13 @@ async def chat_with_agent(
             status_code=500,
             detail="An unexpected error occurred.",
         )
+    finally:
+        logger.info(
+            "agent_timing stage=api_response_total "
+            "endpoint=chat duration_ms=%.1f status=%s",
+            (time.perf_counter() - request_started_at) * 1000,
+            request_status,
+        )
 
 
 @router.post("/chat/stream")
@@ -150,13 +175,27 @@ async def stream_chat_with_agent(
     access_token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
+    request_started_at = time.perf_counter()
+    logger.info(
+        "agent_timing stage=api_request_start "
+        "endpoint=chat_stream"
+    )
+
+    conversation_lookup_started_at = time.perf_counter()
     conversation = db.get(Conversation, conversation_id)
+    logger.info(
+        "agent_timing stage=api_conversation_db "
+        "duration_ms=%.1f",
+        (time.perf_counter() - conversation_lookup_started_at) * 1000,
+    )
 
     if conversation is None or conversation.user_id != current_user.id:
         raise HTTPException(
             status_code=404,
             detail="Conversation not found.",
         )
+
+    db.close()
 
     if len(files) > MAX_FILES:
         raise HTTPException(
@@ -208,15 +247,35 @@ async def stream_chat_with_agent(
             detail="File attachments are not supported by chat yet.",
         )
 
-    # Release the database connection before streaming.
-    db.close()
+    async def response_chunks():
+        request_status = "error"
+        first_chunk_logged = False
+        try:
+            async for chunk in agent_service.stream_message(
+                message=message,
+                conversation_id=conversation_id,
+                access_token=access_token,
+                verified_user_id=current_user.id,
+            ):
+                if not first_chunk_logged:
+                    first_chunk_logged = True
+                    logger.info(
+                        "agent_timing stage=api_first_chunk "
+                        "endpoint=chat_stream duration_ms=%.1f",
+                        (time.perf_counter() - request_started_at) * 1000,
+                    )
+                yield chunk
+            request_status = "complete"
+        finally:
+            logger.info(
+                "agent_timing stage=api_response_total "
+                "endpoint=chat_stream duration_ms=%.1f status=%s",
+                (time.perf_counter() - request_started_at) * 1000,
+                request_status,
+            )
 
     return StreamingResponse(
-        agent_service.stream_message(
-            message=message,
-            conversation_id=conversation_id,
-            access_token=access_token,
-        ),
+        response_chunks(),
         media_type="text/plain; charset=utf-8",
         headers={
             "Cache-Control": "no-cache",

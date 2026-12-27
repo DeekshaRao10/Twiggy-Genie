@@ -1,9 +1,11 @@
 import json
 import logging
 import re
+import time
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
 from app.db.models import Memory
@@ -71,12 +73,15 @@ class MemoryService:
     def get_user_memories(
         self,
         user_id: UUID,
-        limit: int = 20
+        limit: int = 20,
+        db: Session | None = None,
     ):
 
-        db = SessionLocal()
+        session = db if db is not None else SessionLocal()
+        close_session = db is None
 
         try:
+
             statement = (
                 select(Memory)
                 .where(Memory.user_id == user_id)
@@ -87,7 +92,7 @@ class MemoryService:
                 .limit(limit)
             )
 
-            memories = db.scalars(statement).all()
+            memories = session.scalars(statement).all()
 
             return [
                 {
@@ -99,7 +104,9 @@ class MemoryService:
             ]
 
         finally:
-            db.close()
+
+            if close_session:
+                session.close()
 
     def extract_and_save_memories(
         self,
@@ -108,14 +115,41 @@ class MemoryService:
     ) -> int:
 
         normalized = " ".join(message.lower().split())
+        transactional_prefixes = (
+            "show my cart",
+            "view my cart",
+            "check my cart",
+            "preview my order",
+            "place my order",
+            "track my order",
+            "cancel my order",
+            "yes, place",
+            "yes place",
+        )
+        if normalized.startswith(transactional_prefixes):
+            return 0
+
         memory_hint_patterns = (
-            " i ",
+            "i am ",
             "i'm ",
-            " i have ",
-            " i prefer ",
-            " i like ",
-            "my ",
-            "we ",
+            "i have ",
+            "i prefer ",
+            "i like ",
+            "i love ",
+            "i hate ",
+            "i avoid ",
+            "i live ",
+            "my name ",
+            "my budget ",
+            "my address ",
+            "my delivery address ",
+            "my diet ",
+            "my allergy ",
+            "my allergies ",
+            "my favorite ",
+            "my favourite ",
+            "we are ",
+            "we prefer ",
             "allergic",
             "allergy",
             "vegetarian",
@@ -137,6 +171,8 @@ class MemoryService:
             )
         ):
             return 0
+
+        started_at = time.perf_counter()
 
         prompt = f"""
 You are a memory extraction system for Twiggy Genie.
@@ -242,10 +278,18 @@ User message:
                 if memory:
                     saved_count += 1
 
+            logger.info(
+                "memory_timing stage=extract_and_save duration_ms=%.1f saved=%d",
+                (time.perf_counter() - started_at) * 1000,
+                saved_count,
+            )
             return saved_count
 
         except Exception:
-            logger.warning("Memory extraction failed.")
+            logger.warning(
+                "Memory extraction failed after %.1f ms.",
+                (time.perf_counter() - started_at) * 1000,
+            )
             return 0
 
 

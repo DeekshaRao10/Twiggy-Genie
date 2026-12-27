@@ -4,12 +4,13 @@ from uuid import UUID, uuid4
 
 import jwt
 import pytest
+from sqlalchemy import event
 from fastapi.testclient import TestClient
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from app.core.config import settings
 from app.core.security import create_access_token
-from app.db.commerce_models import Order
+from app.db.commerce_models import Dish, Order, Restaurant
 from app.main import app
 
 
@@ -379,6 +380,76 @@ def test_search_menu_and_cart_tools(mcp_setup):
     closed_preview, closed_preview_result = session.call("preview_order")
     assert closed_preview is None
     assert closed_preview_result.get("isError")
+
+
+def test_restaurant_search_uses_one_dish_query_for_many_restaurants(mcp_setup):
+    db = mcp_setup["db"]
+    restaurants = [
+        Restaurant(
+            id=f"R{index:03}",
+            name=f"Batch Test Restaurant {index}",
+            city="Bengaluru",
+            cuisine="Test",
+            description="",
+            latitude=12.9716,
+            longitude=77.5946,
+            rating=4.0,
+            open_hours="10:00-23:00",
+            is_open=True,
+            price_band=1,
+        )
+        for index in range(100, 120)
+    ]
+    dishes = [
+        Dish(
+            id=f"D{index:04}",
+            restaurant_id=restaurant.id,
+            name=f"Test dish {index}",
+            veg_type="veg",
+            jain_friendly=True,
+            spice_level=1,
+            allergens=[],
+            price=100,
+            prep_minutes=10,
+            rating=4.0,
+        )
+        for index, restaurant in enumerate(restaurants, start=100)
+    ]
+    db.add_all([*restaurants, *dishes])
+    db.commit()
+
+    dish_queries = []
+
+    def count_dish_query(
+        _connection,
+        _cursor,
+        statement,
+        _parameters,
+        _context,
+        _executemany,
+    ):
+        if "from dishes" in statement.lower():
+            dish_queries.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", count_dish_query)
+    try:
+        session = mcp_setup["session_for"](mcp_setup["user"])
+        results, tool_result = session.call(
+            "search_restaurants",
+            city="Bengaluru",
+            diet="veg",
+            budget=500,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count_dish_query)
+
+    assert not tool_result.get("isError")
+    assert len(results) == 22
+    assert len(dish_queries) == 1, (
+        "Expected one batched dish query, "
+        f"observed {len(dish_queries)}."
+    )
 
 
 def test_mcp_carts_and_orders_are_user_isolated(mcp_setup):

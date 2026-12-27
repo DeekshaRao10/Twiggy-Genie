@@ -611,6 +611,28 @@ async def test_chat_and_stream_routes_keep_bearer_auth_and_streaming(agent_setup
         assert unauthenticated.status_code == 401
 
         headers = {"authorization": f"Bearer {agent_setup['user_token']}"}
+        foreign_db = agent_setup["session_factory"]()
+        try:
+            foreign_conversation = Conversation(
+                user_id=agent_setup["other_user"].id,
+                title="Private conversation",
+            )
+            foreign_db.add(foreign_conversation)
+            foreign_db.commit()
+            foreign_conversation_id = foreign_conversation.id
+        finally:
+            foreign_db.close()
+
+        foreign_stream = await api_client.post(
+            "/agent/chat/stream",
+            headers=headers,
+            data={
+                "conversation_id": str(foreign_conversation_id),
+                "message": "Hello.",
+            },
+        )
+        assert foreign_stream.status_code == 404
+
         chat = await api_client.post(
             "/agent/chat",
             headers=headers,
@@ -1356,8 +1378,8 @@ def test_prepare_prompt_limits_history_and_memories(agent_setup):
         memory_calls = []
         original_get_memories = agent.memory.get_user_memories
 
-        def counted_memories(user_id, limit=20):
-            memory_calls.append(limit)
+        def counted_memories(user_id, limit=20, db=None):
+            memory_calls.append((limit, db))
             return []
 
         agent.memory.get_user_memories = counted_memories
@@ -1371,7 +1393,7 @@ def test_prepare_prompt_limits_history_and_memories(agent_setup):
             agent.memory.get_user_memories = original_get_memories
 
         assert len(contents) == 22
-        assert memory_calls == [10]
+        assert memory_calls == [(10, db)]
     finally:
         db.close()
 

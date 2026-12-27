@@ -33,6 +33,7 @@ from app.services.commerce_service import (
     get_owned_order,
     get_user_cart,
     issue_additional_confirmation,
+    list_user_orders,
     order_details,
     place_order,
     preview_order,
@@ -99,10 +100,11 @@ def list_restaurants(
 )
 def get_menu(
     restaurant_id: str,
+    budget: int | None = Query(default=None, ge=1),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _, dishes = get_restaurant_menu(db, restaurant_id, current_user)
+    _, dishes = get_restaurant_menu(db, restaurant_id, current_user, budget)
     return dishes
 
 
@@ -153,11 +155,8 @@ def build_cart_response(db: Session, cart: Cart):
             CartItemResponse(
                 dish=DishResponse.model_validate(item["dish"]),
                 restaurant_name=(
-                    restaurant.name
-                    if (restaurant := db.get(
-                        Restaurant,
-                        item["dish"].restaurant_id,
-                    )) is not None
+                    item["restaurant"].name
+                    if item.get("restaurant") is not None
                     else "Restaurant unavailable"
                 ),
                 quantity=item["quantity"],
@@ -233,6 +232,17 @@ def create_order(
         request.additional_confirmation_id,
     )
     return build_order_response(db, order)
+
+
+@router.get("/orders", response_model=list[OrderResponse])
+def list_orders(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return [
+        OrderResponse.model_validate(item)
+        for item in list_user_orders(db, current_user)
+    ]
 
 
 @router.get("/orders/{order_id}", response_model=OrderResponse)

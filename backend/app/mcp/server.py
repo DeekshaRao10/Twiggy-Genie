@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -18,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from app.core.config import settings
 from app.core.dependencies import get_current_user
-from app.db.commerce_models import OrderConfirmation, Restaurant
+from app.db.commerce_models import OrderConfirmation
 from app.db.database import SessionLocal
 from app.db.models import User
 from app.services.commerce_service import (
@@ -35,6 +37,9 @@ from app.services.commerce_service import (
     remove_dish_from_cart,
     search_restaurants as search_restaurants_service,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class _HighValueOrderConsent(BaseModel):
@@ -69,11 +74,12 @@ def _bearer_token(request: Request) -> str:
     return token.strip()
 
 
-def _validate_http_request(request: Request) -> None:
+def _validate_http_request(request: Request) -> UUID:
     token = _bearer_token(request)
     db = SessionLocal()
     try:
-        get_current_user(token, db)
+        user = get_current_user(token, db)
+        return user.id
     finally:
         db.close()
 
@@ -84,7 +90,11 @@ class TwiggyBearerMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         try:
-            await anyio.to_thread.run_sync(_validate_http_request, request)
+            user_id = await anyio.to_thread.run_sync(
+                _validate_http_request,
+                request,
+            )
+            request.state.authenticated_user_id = user_id
         except HTTPException as exc:
             return JSONResponse(
                 status_code=exc.status_code,
@@ -105,7 +115,20 @@ def _authenticated_operation(
 
     db: Session = SessionLocal()
     try:
-        user = get_current_user(_bearer_token(request), db)
+        cached_user_id = getattr(
+            request.state,
+            "authenticated_user_id",
+            None,
+        )
+        if cached_user_id is not None:
+            user = db.get(User, cached_user_id)
+            if user is None:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or expired authentication token.",
+                )
+        else:
+            user = get_current_user(_bearer_token(request), db)
         return operation(db, user)
     except HTTPException as exc:
         db.rollback()
@@ -115,6 +138,30 @@ def _authenticated_operation(
         raise
     finally:
         db.close()
+
+
+async def _run_authenticated_tool(
+    ctx: Context,
+    tool_name: str,
+    operation: Callable[[Session, User], Any],
+) -> Any:
+    started_at = time.perf_counter()
+    status = "error"
+    try:
+        result = await anyio.to_thread.run_sync(
+            _authenticated_operation,
+            ctx,
+            operation,
+        )
+        status = "ok"
+        return result
+    finally:
+        logger.info(
+            "mcp_timing stage=tool_execution tool=%s duration_ms=%.1f status=%s",
+            tool_name,
+            (time.perf_counter() - started_at) * 1000,
+            status,
+        )
 
 
 async def _resolve_order_consent(
@@ -167,7 +214,7 @@ def _cart_response_data(db: Session, cart) -> dict[str, Any]:
     contents = cart_contents(db, cart)
     items = []
     for item in contents["items"]:
-        restaurant = db.get(Restaurant, item["dish"].restaurant_id)
+        restaurant = item.get("restaurant")
         items.append({
             "dish": _dish_data(
                 item["dish"],
@@ -194,7 +241,7 @@ def _order_data(db: Session, order) -> dict[str, Any]:
 
 
 @mcp_server.tool()
-def search_restaurants(
+async def search_restaurants(
     ctx: Context,
     city: str | None = None,
     cuisine: str | None = None,
@@ -231,11 +278,11 @@ def search_restaurants(
             for result in results
         ]
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "search_restaurants", run)
 
 
 @mcp_server.tool()
-def get_menu(
+async def get_menu(
     ctx: Context,
     restaurant_id: str,
     budget: int | None = None,
@@ -259,11 +306,11 @@ def get_menu(
             ],
         }
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "get_menu", run)
 
 
 @mcp_server.tool()
-def add_to_cart(
+async def add_to_cart(
     ctx: Context,
     dish_id: str,
     quantity: int | None = None,
@@ -282,17 +329,17 @@ def add_to_cart(
             )
         return _cart_response_data(db, cart)
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "add_to_cart", run)
 
 
 @mcp_server.tool()
-def view_cart(ctx: Context) -> dict[str, Any]:
+async def view_cart(ctx: Context) -> dict[str, Any]:
     """View the authenticated customer's cart and server-calculated total."""
-    return _authenticated_operation(ctx, _cart_data)
+    return await _run_authenticated_tool(ctx, "view_cart", _cart_data)
 
 
 @mcp_server.tool()
-def preview_order(ctx: Context) -> dict[str, Any]:
+async def preview_order(ctx: Context) -> dict[str, Any]:
     """Create an expiring order preview; this tool never places an order."""
     def run(db: Session, user: User):
         confirmation, items, eta_minutes = preview_order_service(db, user)
@@ -313,11 +360,11 @@ def preview_order(ctx: Context) -> dict[str, Any]:
             "additional_confirmation_id": None,
         }
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "preview_order", run)
 
 
 @mcp_server.tool()
-def place_order(
+async def place_order(
     ctx: Context,
     confirmation_id: str,
     consent: Annotated[
@@ -357,11 +404,11 @@ def place_order(
         )
         return _order_data(db, order)
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "place_order", run)
 
 
 @mcp_server.tool()
-def track_order(ctx: Context, order_id: str) -> dict[str, Any]:
+async def track_order(ctx: Context, order_id: str) -> dict[str, Any]:
     """Track an order belonging to the authenticated customer."""
     def run(db: Session, user: User):
         try:
@@ -371,11 +418,11 @@ def track_order(ctx: Context, order_id: str) -> dict[str, Any]:
         order = get_owned_order(db, user, parsed_order_id)
         return _order_data(db, order)
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "track_order", run)
 
 
 @mcp_server.tool()
-def cancel_order(ctx: Context, order_id: str) -> dict[str, Any]:
+async def cancel_order(ctx: Context, order_id: str) -> dict[str, Any]:
     """Cancel an eligible order belonging to the authenticated customer."""
     def run(db: Session, user: User):
         try:
@@ -385,7 +432,7 @@ def cancel_order(ctx: Context, order_id: str) -> dict[str, Any]:
         order = cancel_order_service(db, user, parsed_order_id)
         return _order_data(db, order)
 
-    return _authenticated_operation(ctx, run)
+    return await _run_authenticated_tool(ctx, "cancel_order", run)
 
 
 mcp_http_app = mcp_server.streamable_http_app(
